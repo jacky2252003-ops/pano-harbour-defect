@@ -1,0 +1,16 @@
+# Ignore large local photo backups, Excel working files & non-code folders
+*.zip
+*.xlsx
+Batch*/
+Programme/
+T3A-*/
+文字*.txt
+github_remote_repo/
+
+# Tooling & OS
+node_modules/
+.wrangler/
+.dev.vars*
+.env*
+.DS_Store
+Thumbs.db
