@@ -1,0 +1,13 @@
+{
+  "name": "winter-breeze-3580",
+  "compatibility_date": "2026-12-26",
+  "assets": {
+    "directory": "./web/"
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  }
+}

@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="澐璟執修" />
+  <meta name="format-detection" content="telephone=no" />
+  <title>澐璟執修 — 單位交接驗收、影相紀錄及 Site Memo 系統</title>
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+
+  <!-- Simple PIN Lock Screen -->
+  <div id="lockOverlay" class="lock-overlay hidden">
+    <form id="lockForm" class="lock-card">
+      <div class="lock-badge">🏢</div>
+      <h1>澐璟 單位交接驗收及執修系統</h1>
+      <p>Unsold Unit Defect &amp; Site Memo (全 30 戶)<br/>請輸入訪問密碼解鎖</p>
+      <input id="pinInput" type="password" inputmode="text" autocomplete="current-password" class="pin-input" placeholder="••••" required />
+      <div id="lockErr" class="lock-err"></div>
+      <button type="submit" class="lock-btn">進入驗收清單</button>
+    </form>
+  </div>
+
+  <!-- Hidden File Inputs for Camera & Photo Library -->
+  <input id="hiddenCameraInput" type="file" accept="image/*" capture="environment" style="display:none;" />
+  <input id="hiddenAlbumInput" type="file" accept="image/*" multiple style="display:none;" />
+
+  <!-- Top Sticky Header -->
+  <header class="app-header">
+    <div class="header-top">
+      <button type="button" id="btnPickUnit" class="unit-selector-btn">
+        <span>🏢 <span id="currentUnitLabel">T1-35A</span></span>
+        <span id="currentUnitSub" class="unit-selector-sub">0/154</span>
+        <span style="font-size:11px;opacity:0.75;">▼</span>
+      </button>
+
+      <div class="header-actions">
+        <button type="button" id="btnInstallApp" class="icon-btn install-app-btn" title="加至 iPhone / iPad 主畫面變身獨立全螢幕 App">📲 <span class="hide-xxs">裝</span>App</button>
+        <button type="button" id="btnOpenMemo" class="icon-btn primary-action" title="按判頭生成連相片 Word Site Memo">📄 <span class="hide-xs">出 </span>Memo</button>
+        <button type="button" id="btnQuickExport" class="icon-btn" title="一鍵匯出最新 Excel">📥<span class="hide-xs"> Excel</span></button>
+        <button type="button" id="btnOpenSummary" class="icon-btn" title="30戶進度總覽">📊</button>
+        <button type="button" id="btnOpenMenu" class="icon-btn" title="備份相片包及設定">⚙️</button>
+      </div>
+    </div>
+
+    <div class="progress-strip">
+      <div class="progress-stats">
+        <span id="progressSummaryText">載入中...</span>
+        <span id="saveIndicator" class="save-indicator">✓ 離線相片庫就緒</span>
+      </div>
+      <div class="progress-track">
+        <div id="progressFillDone" class="progress-fill-done" style="width:0%"></div>
+        <div id="progressFillLongLead" class="progress-fill-longlead" style="width:0%"></div>
+        <div id="progressFillRework" class="progress-fill-rework" style="width:0%"></div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Sticky Room, Status & Subcontractor Trade Filter Bar -->
+  <section class="filter-shell">
+    <div id="filterInner" class="filter-inner">
+      <div class="chip-row-wrap">
+        <button type="button" class="chip-nav-btn left hidden" data-chip-nav="roomChipsRow" data-dir="-1" aria-label="向左捲動位置">‹</button>
+        <div id="roomChipsRow" class="chip-row"></div>
+        <button type="button" class="chip-nav-btn right hidden" data-chip-nav="roomChipsRow" data-dir="1" aria-label="向右捲動位置">›</button>
+      </div>
+      <div class="chip-row-wrap">
+        <button type="button" class="chip-nav-btn left hidden" data-chip-nav="statusChipsRow" data-dir="-1" aria-label="向左捲動狀態">‹</button>
+        <div id="statusChipsRow" class="chip-row"></div>
+        <button type="button" class="chip-nav-btn right hidden" data-chip-nav="statusChipsRow" data-dir="1" aria-label="向右捲動狀態">›</button>
+      </div>
+      <div class="chip-row-wrap">
+        <button type="button" class="chip-nav-btn left hidden" data-chip-nav="tradeChipsRow" data-dir="-1" aria-label="向左捲動判頭">‹</button>
+        <div id="tradeChipsRow" class="chip-row"></div>
+        <button type="button" class="chip-nav-btn right hidden" data-chip-nav="tradeChipsRow" data-dir="1" aria-label="向右捲動判頭">›</button>
+      </div>
+      <div class="search-row">
+        <div class="search-box">
+          <span class="search-icon">🔍</span>
+          <input id="searchInput" type="search" class="search-input" placeholder="搜尋物件、缺陷（如：漏水、門鎖、地磚）、判頭、序號..." />
+          <button type="button" id="searchClear" class="search-clear" style="display:none;">✕</button>
+        </div>
+        <button type="button" id="btnToggleFilterWrap" class="batch-btn" title="展開顯示全部位置、狀態及判頭選項（免左右滑動）">⤢ 展開選項</button>
+        <button type="button" id="btnBatchDone" class="batch-btn" title="將目前篩選範圍未完成項目批量標記為已完成驗收">批量驗收</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Defect Cards -->
+  <main class="main-container">
+    <div id="unitMetaBanner" class="unit-meta-banner"></div>
+    <div id="cardsList" class="cards-list"></div>
+    <div id="loadMoreWrap"></div>
+  </main>
+
+  <!-- Floating Action Button: Add New Defect -->
+  <button type="button" id="fabAddDefect" class="fab-add">
+    <span style="font-size:20px;line-height:1;">＋</span>
+    <span>新增 Defect</span>
+  </button>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Full-Screen Touch Photo Annotation Editor -->
+  <div id="photoEditorModal" class="photo-editor-overlay hidden">
+    <div class="pe-topbar">
+      <div id="peTitle" class="pe-title">標記瑕疵位置（手指拖拉畫紅圈／箭嘴）</div>
+      <button type="button" id="peCancelBtn" class="icon-btn">取消</button>
+    </div>
+    <div class="pe-canvas-stage">
+      <canvas id="annotCanvas"></canvas>
+    </div>
+    <div class="pe-toolbar">
+      <div class="pe-tools-row">
+        <button type="button" class="pe-tool-btn active" data-pe-tool="circle">⭕ 紅圈</button>
+        <button type="button" class="pe-tool-btn" data-pe-tool="arrow">↗ 箭嘴</button>
+        <button type="button" class="pe-tool-btn" data-pe-tool="pen">✏️ 手繪</button>
+        <button type="button" class="pe-color-dot active" data-pe-color="#ef4444" style="background:#ef4444;" title="紅色標記"></button>
+        <button type="button" class="pe-color-dot" data-pe-color="#facc15" style="background:#facc15;" title="黃色標記（深色石材/木器適用）"></button>
+        <button type="button" id="peUndoBtn" class="pe-tool-btn">↩ 復原</button>
+        <button type="button" id="peClearBtn" class="pe-tool-btn">🗑 清除</button>
+      </div>
+      <div class="pe-bottom-row">
+        <input id="peCaptionInput" type="text" class="pe-caption-input" placeholder="相片說明（選填，如：近窗台右下角玻璃花）" />
+        <button type="button" id="peSaveBtn" class="pe-save-btn">✓ 儲存相片</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 1: Unit Picker -->
+  <div id="unitModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2>選擇檢查單位</h2>
+        <button type="button" class="close-btn" data-close-modal="unitModal">✕</button>
+      </div>
+      <div id="unitModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Modal 2: Add / Edit Defect -->
+  <div id="defectModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="defectModalTitle">現場新增 Defect 項目</h2>
+        <button type="button" class="close-btn" data-close-modal="defectModal">✕</button>
+      </div>
+      <form id="defectForm" class="modal-body">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="form-group">
+            <label for="fUnit">單位 *</label>
+            <input id="fUnit" list="unitDatalist" class="form-control" placeholder="如 T1-35A" required />
+            <datalist id="unitDatalist"></datalist>
+          </div>
+          <div class="form-group">
+            <label for="fStatus">驗收／執修進度狀態</label>
+            <select id="fStatus" class="form-control">
+              <option value="未通過驗收">⚠ 未通過驗收（須執修）</option>
+              <option value="待訂料/吊船">⏳ 待長週期物料／外牆吊船排期</option>
+              <option value="需重執">✗ 需重執</option>
+              <option value="待跟進">待跟進</option>
+              <option value="需覆核">? 待覆檢</option>
+              <option value="已執修">✓ 已執修（通過驗收）</option>
+              <option value="可接受">— 可接受</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="fRoom">位置／房間 *</label>
+          <input id="fRoom" class="form-control" placeholder="點選下方常用位置或自行輸入" required />
+          <div id="roomPickChips" class="pick-chips"></div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1.25fr 1fr;gap:10px;">
+          <div class="form-group" style="margin-bottom:6px;">
+            <label for="fItem">物件／項目 *</label>
+            <input id="fItem" class="form-control" placeholder="點選下方或自行輸入" required />
+          </div>
+          <div class="form-group" style="margin-bottom:6px;">
+            <label for="fTrade">負責判頭／工種</label>
+            <select id="fTrade" class="form-control"></select>
+          </div>
+        </div>
+        <div class="form-group">
+          <div id="itemPickChips" class="pick-chips"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="fDefect">缺陷類型（可多選點按或輸入）</label>
+          <input id="fDefect" class="form-control" placeholder="如：花、污、收口欠妥" />
+          <div id="defectPickChips" class="pick-chips"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="fLongLead">長週期訂料／高空吊船作業限制（可多選下方分類或自填類別）</label>
+          <input id="fLongLead" class="form-control" placeholder="已選專項分類（可多選下方標籤，或於自填欄新增類別）" />
+          <div id="longLeadPickChips" class="pick-chips"></div>
+          <div class="ll-custom-row" style="margin-top:7px;">
+            <input id="fCustomLongLead" type="text" class="form-control" style="padding:7px 10px;font-size:13.5px;" placeholder="自填其他長週期類別（如：進口特色燈具、訂製玻璃門鉸...）" />
+            <button type="button" id="btnAddCustomLongLead" class="btn-secondary" style="padding:7px 12px;font-size:13px;white-space:nowrap;">＋ 加入自填</button>
+          </div>
+        </div>
+
+        <div class="proc-form-box">
+          <div class="proc-form-title">📦 長週期物料訂貨進度、交期及供應商／判頭備註（選填）</div>
+          <div class="proc-grid-2">
+            <div class="form-group" style="margin-bottom:8px;">
+              <label for="fOrderStatus">訂貨狀態</label>
+              <select id="fOrderStatus" class="form-control" style="padding:8px 10px;font-size:13.5px;">
+                <option value="">— 未設定 —</option>
+                <option value="待報價／待批核">待報價／待批核</option>
+                <option value="待落單訂購">待落單訂購</option>
+                <option value="已落單／生產中">已落單／生產中</option>
+                <option value="船運／物流運輸中">船運／物流運輸中</option>
+                <option value="已到貨（待安排安裝）">已到貨（待安排安裝）</option>
+                <option value="已到貨（待吊船排期）">已到貨（待吊船排期）</option>
+                <option value="已安裝（待覆檢）">已安裝（待覆檢）</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom:8px;">
+              <label for="fOrderDate">訂貨日期</label>
+              <input id="fOrderDate" type="date" class="form-control" style="padding:8px 10px;font-size:13.5px;" />
+            </div>
+          </div>
+          <div class="proc-grid-2">
+            <div class="form-group" style="margin-bottom:8px;">
+              <label for="fEtaDate">預計到貨日期</label>
+              <input id="fEtaDate" type="date" class="form-control" style="padding:8px 10px;font-size:13.5px;" />
+            </div>
+            <div class="form-group" style="margin-bottom:8px;">
+              <label for="fActualDate">實際到貨日期</label>
+              <input id="fActualDate" type="date" class="form-control" style="padding:8px 10px;font-size:13.5px;" />
+            </div>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label for="fSupplierNote">供應商／判頭備註</label>
+            <input id="fSupplierNote" type="text" class="form-control" style="padding:8px 10px;font-size:13.5px;" placeholder="如：PO 單號、供應商名稱、船期批次或吊船排期備註..." />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="fSiteNote">聯合驗收紀錄／工程執修要求</label>
+          <input id="fSiteNote" class="form-control" placeholder="如：門框右側收口開裂，未達交接驗收標準須安排重執" />
+        </div>
+
+        <div class="form-group" style="margin-bottom:4px;">
+          <label for="fRemark">原報告備註（選填）</label>
+          <input id="fRemark" class="form-control" placeholder="補充說明..." />
+        </div>
+
+        <div class="form-actions">
+          <button type="button" id="btnDeleteDefect" class="btn-danger" style="display:none;">刪除</button>
+          <button type="button" id="btnSaveAndPhoto" class="btn-secondary">儲存並即場影相 📷</button>
+          <button type="submit" class="btn-primary">儲存項目</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 3: Site Memo Word (.docx) Generator -->
+  <div id="memoModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2>📄 生成判頭 Site Memo (Word .docx)</h2>
+        <button type="button" class="close-btn" data-close-modal="memoModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="form-group">
+            <label for="memoUnitScope">1. 單位範圍</label>
+            <select id="memoUnitScope" class="form-control">
+              <option value="CURRENT">只限目前所選單位</option>
+              <option value="ALL">全部 30 個單位</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="memoStatusScope">2. 篩選項目狀態</label>
+            <select id="memoStatusScope" class="form-control">
+              <option value="PM_REJECT">只限「⚠ 未通過驗收」項目</option>
+              <option value="PM_OR_REWORK">「未通過驗收」＋「需重執」（常規執修）</option>
+              <option value="OPEN_WITH_LL">未通過驗收 ＋ 需重執 ＋ 長週期/吊船</option>
+              <option value="LONG_LEAD_ONLY">⏳ 只限「長週期訂料／外牆吊船排期」專項</option>
+              <option value="GONDOLA_ONLY">🏗 只限「受外牆吊船 (BMU) 排期限制」專項</option>
+              <option value="HAS_PHOTO_OPEN">所有已附現場相片的待辦項目</option>
+              <option value="ALL_OPEN">所有未完成項目（含待跟進）</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="memoTradeScope">3. 目標負責判頭／工種</label>
+          <select id="memoTradeScope" class="form-control"></select>
+        </div>
+
+        <div id="memoStatBox" class="memo-stat-box">計算符合項目中...</div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="form-group">
+            <label for="memoRefInput">檔案編號 Ref No.</label>
+            <input id="memoRefInput" class="form-control" placeholder="如 PH-SM-20261224" />
+          </div>
+          <div class="form-group">
+            <label for="memoDueInput">要求完成限期 Due Date</label>
+            <input id="memoDueInput" type="date" class="form-control" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="memoFromInput">發件人／組別 From</label>
+          <input id="memoFromInput" class="form-control" placeholder="如：啟德澐璟執修組" />
+        </div>
+
+        <details class="menu-section" style="padding:10px 12px;margin-bottom:12px;">
+          <summary style="font-weight:700;font-size:13.5px;cursor:pointer;color:#1e3a8a;">👷 設定各工種對應「判頭公司名稱」（自動印於 Word 抬頭 To 欄）</summary>
+          <p style="margin-top:6px;">如有填寫公司名，Word 會顯示「XX工程有限公司 (油漆)」；留空則顯示「油漆判頭」：</p>
+          <div id="subconMapGrid" class="subcon-grid"></div>
+        </details>
+
+        <div class="form-actions" style="flex-wrap:wrap;">
+          <button type="button" id="btnExportSplitZip" class="btn-secondary" style="flex:1;">📦 按判頭分拆多個 Word (.zip)</button>
+          <button type="button" id="btnExportSingleDocx" class="btn-primary" style="flex:1;">📄 下載 Word 檔 (.docx)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 4: 20-Unit Progress Summary -->
+  <div id="summaryModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2>📊 全 30 戶交接驗收及執修統計總表</h2>
+        <button type="button" class="close-btn" data-close-modal="summaryModal">✕</button>
+      </div>
+      <div id="summaryModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Modal 5: Export / Photo Backup / Settings -->
+  <div id="menuModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2>⚙️ 連相片備份包、Excel 及設定</h2>
+        <button type="button" class="close-btn" data-close-modal="menuModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="menu-section" style="border-color:#99f6e4;background:#f0fdfa;">
+          <h3 style="color:#0f766e;">📲 iPhone / iPad 獨立全螢幕 App 模式</h3>
+          <p id="menuAppStatusText">可將此系統直接加至 iPhone / iPad 主畫面，免上架審批、永不過期、地盤無訊號亦可 100% 離線驗收影相。</p>
+          <div class="menu-btn-grid">
+            <button type="button" id="btnMenuOpenInstall" class="btn-secondary" style="background:#fff;color:#0f766e;border-color:#5eead4;">📲 查看加至主畫面步驟</button>
+            <button type="button" id="btnCheckAppUpdate" class="btn-secondary" style="background:#fff;">🔄 檢查並同步更新版本</button>
+          </div>
+        </div>
+
+        <div class="menu-section" style="border-color:#bfdbfe;background:#eff6ff;">
+          <h3 style="color:#1e3a8a;">📦 手機傳回電腦：連相片完整工程備份包 (.zip)</h3>
+          <p>一鍵打包所有修改紀錄及高清標記相片（壓縮包內亦已按「單位_房間_物件_#序號.jpg」分好相片檔）。傳回電腦後點右方「匯入」即可在電腦繼續出全部判頭 Word Site Memo！</p>
+          <div class="menu-btn-grid">
+            <button type="button" id="btnExportFullZip" class="btn-primary">📦 匯出連相片完整包 (.zip)</button>
+            <label class="btn-secondary" style="text-align:center;display:inline-block;margin:0;background:#fff;">
+              📂 匯入完整包 (.zip) / Excel
+              <input id="fileImportInput" type="file" accept=".zip,.xlsx,.json" style="display:none;" />
+            </label>
+          </div>
+        </div>
+
+        <div class="menu-section">
+          <h3>📥 匯出更新後的 Excel (.xlsx)</h3>
+          <p>包含完整「缺陷總表」（含判頭工種、驗收狀態、長週期／吊船分類、訂貨狀態、訂貨／預計／實際到貨日期、供應商／判頭備註、相片數）及「統計摘要」工作表。</p>
+          <div class="menu-btn-grid">
+            <button type="button" id="btnExportAllXlsx" class="btn-secondary">匯出全部 30 戶 Excel</button>
+            <button type="button" id="btnExportUnitXlsx" class="btn-secondary">只匯出目前所選單位</button>
+          </div>
+        </div>
+
+        <div class="menu-section">
+          <h3>👤 現場檢查設定與密碼鎖</h3>
+          <div class="form-group" style="margin-bottom:10px;">
+            <label for="inspectorNameInput">預設檢查人員／發件人名稱</label>
+            <input id="inspectorNameInput" class="form-control" placeholder="例如你的名字（會自動帶入新增項目及 Site Memo）" />
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+            <label style="font-size:14px;font-weight:600;color:#0f172a;display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input id="togglePinCheck" type="checkbox" style="width:18px;height:18px;" />
+              開啟網址訪問密碼鎖
+            </label>
+          </div>
+          <div class="menu-btn-grid">
+            <button type="button" id="btnChangePin" class="btn-secondary">🔑 更改密碼</button>
+            <button type="button" id="btnLockNow" class="btn-secondary">🔒 立即上鎖畫面</button>
+          </div>
+        </div>
+
+        <div class="menu-section">
+          <h3>🔗 目前網址</h3>
+          <div style="display:flex;gap:6px;">
+            <input id="shareUrlBox" class="form-control" readonly style="font-size:13px;" />
+            <button type="button" id="btnCopyUrl" class="btn-secondary">複製</button>
+          </div>
+        </div>
+
+        <div class="menu-section" style="border-color:#fecaca;background:#fff5f5;margin-bottom:0;">
+          <h3 style="color:#991b1b;">⚠️ 重置本機資料</h3>
+          <p>清空本機所有修改紀錄與相片並還原至初始 v7 清單（請務必先匯出連相片完整包 .zip 備份！）：</p>
+          <button type="button" id="btnResetInitial" class="btn-danger" style="width:100%;">清空相片並還原至初始 v7 清單（30 戶）</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 6: Install as iOS / PWA Standalone App -->
+  <div id="installAppModal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2>📲 變身 iPhone / iPad 獨立全螢幕 App</h2>
+        <button type="button" class="close-btn" data-close-modal="installAppModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="app-install-hero">
+          <img src="./apple-touch-icon.png" alt="澐璟執修 App 圖示" class="app-install-icon" />
+          <div>
+            <div style="font-weight:800;font-size:16.5px;color:#0f172a;">澐璟執修（獨立離線 App 版）</div>
+            <div style="font-size:12.5px;color:#475569;margin-top:3px;">全螢幕無網址列 · 地盤斷網照常驗收影相 · 免審批永不過期 · 日後更新網址自動同步</div>
+          </div>
+        </div>
+
+        <button type="button" id="btnNativeInstallPrompt" class="btn-primary" style="width:100%;margin-bottom:14px;display:none;">
+          📲 一鍵安裝「澐璟執修」App 至主畫面
+        </button>
+
+        <div class="ios-steps-card">
+          <div style="font-weight:800;font-size:14px;color:#0f172a;margin-bottom:10px;">🍎 iPhone / iPad 一鍵加至主畫面步驟（只需 10 秒）：</div>
+
+          <div class="ios-step-item">
+            <div class="ios-step-num">1</div>
+            <div class="ios-step-text">
+              用 iPhone 或 iPad 的 <strong>Safari</strong> 打開此網址
+              <div class="ios-step-sub">（如在 WhatsApp / 微信內打開，請先點右下角 Safari 圖示跳出瀏覽器）</div>
+            </div>
+          </div>
+
+          <div class="ios-step-item">
+            <div class="ios-step-num">2</div>
+            <div class="ios-step-text">
+              點按 Safari 底部（iPad 在右上角）的 <strong>「分享」按鈕</strong>
+              <span class="ios-inline-badge" aria-hidden="true">
+                <svg width="14" height="15" viewBox="0 0 24 24" fill="none" stroke="#0284c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg>
+                分享
+              </span>
+            </div>
+          </div>
+
+          <div class="ios-step-item" style="margin-bottom:0;">
+            <div class="ios-step-num">3</div>
+            <div class="ios-step-text">
+              向下拉選單，點選 <strong>「加至主畫面」</strong>
+              <span class="ios-inline-badge" aria-hidden="true">＋ 加至主畫面</span>
+              ，再按右上角 <strong>「新增」</strong> 即完成！
+              <div class="ios-step-sub">主畫面會出現「澐璟執修」專屬圖示，點開即為全螢幕獨立 App。</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ios-migrate-tip">
+          <div style="font-weight:800;font-size:13.5px;color:#92400e;margin-bottom:4px;">💡 重要提示：將 Safari 已紀錄的資料搬入新 App</div>
+          <p style="margin:0 0 9px;font-size:12.5px;color:#78350f;line-height:1.5;">
+            Apple iOS 安全機制規定「Safari 網頁」與「主畫面獨立 App」的離線相片庫互不相通。如你<strong>之前已在 Safari 紀錄過驗收狀態或影過相</strong>，請先點下方按鈕儲存備份包，打開桌面新 App 後點右上角「⚙️ → 📂 匯入完整包」即可 100% 搬入！
+          </p>
+          <button type="button" id="btnBackupBeforeInstall" class="btn-secondary" style="width:100%;background:#fff;border-color:#fcd34d;color:#92400e;">
+            📦 先匯出目前資料與相片備份包 (.zip)
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./defects-data.js"></script>
+  <script src="./xlsx-engine.js"></script>
+  <script src="./docx-engine.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
