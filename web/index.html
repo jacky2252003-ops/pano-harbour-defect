@@ -2,7 +2,7 @@
 <html lang="zh-HK">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0f172a" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -18,13 +18,13 @@
 <body>
 
   <!-- Simple PIN Lock Screen -->
-  <div id="lockOverlay" class="lock-overlay hidden">
+  <div id="lockOverlay" class="lock-overlay hidden" role="dialog" aria-modal="true" aria-label="系統密碼鎖">
     <form id="lockForm" class="lock-card">
       <div class="lock-badge">🏢</div>
       <h1>澐璟 單位交接驗收及執修系統</h1>
       <p>Unsold Unit Defect &amp; Site Memo (全 30 戶)<br/>請輸入訪問密碼解鎖</p>
-      <input id="pinInput" type="password" inputmode="text" autocomplete="current-password" class="pin-input" placeholder="••••" required />
-      <div id="lockErr" class="lock-err"></div>
+      <input id="pinInput" type="password" inputmode="text" autocomplete="current-password" class="pin-input" placeholder="請輸入密碼" aria-label="訪問密碼" required />
+      <div id="lockErr" class="lock-err" role="alert"></div>
       <button type="submit" class="lock-btn">進入驗收清單</button>
     </form>
   </div>
@@ -36,18 +36,18 @@
   <!-- Top Sticky Header -->
   <header class="app-header">
     <div class="header-top">
-      <button type="button" id="btnPickUnit" class="unit-selector-btn">
-        <span>🏢 <span id="currentUnitLabel">T1-35A</span></span>
+      <button type="button" id="btnPickUnit" class="unit-selector-btn" aria-label="切換檢查單位">
+        <span class="unit-selector-main">🏢 <span id="currentUnitLabel">T1-35A</span></span>
         <span id="currentUnitSub" class="unit-selector-sub">0/154</span>
-        <span style="font-size:11px;opacity:0.75;">▼</span>
+        <span class="unit-selector-caret" aria-hidden="true">▼</span>
       </button>
 
       <div class="header-actions">
-        <button type="button" id="btnInstallApp" class="icon-btn install-app-btn" title="加至 iPhone / iPad 主畫面變身獨立全螢幕 App">📲 <span class="hide-xxs">裝</span>App</button>
-        <button type="button" id="btnOpenMemo" class="icon-btn primary-action" title="按判頭生成連相片 Word Site Memo">📄 <span class="hide-xs">出 </span>Memo</button>
-        <button type="button" id="btnQuickExport" class="icon-btn" title="一鍵匯出最新 Excel">📥<span class="hide-xs"> Excel</span></button>
-        <button type="button" id="btnOpenSummary" class="icon-btn" title="30戶進度總覽">📊</button>
-        <button type="button" id="btnOpenMenu" class="icon-btn" title="備份相片包及設定">⚙️</button>
+        <button type="button" id="btnInstallApp" class="icon-btn install-app-btn" title="加至 iPhone / iPad 主畫面變身獨立全螢幕 App" aria-label="安裝 App">📲<span class="hide-xs"> 裝App</span></button>
+        <button type="button" id="btnOpenMemo" class="icon-btn primary-action" title="按判頭生成連相片 Word Site Memo" aria-label="生成 Word Site Memo">📄 <span class="hide-xs">出 </span>Memo</button>
+        <button type="button" id="btnQuickExport" class="icon-btn" title="一鍵匯出最新 Excel" aria-label="匯出 Excel">📥<span class="hide-xs"> Excel</span></button>
+        <button type="button" id="btnOpenSummary" class="icon-btn" title="30戶進度總覽" aria-label="30戶進度總覽">📊</button>
+        <button type="button" id="btnOpenMenu" class="icon-btn" title="備份相片包及設定" aria-label="備份及設定">⚙️</button>
       </div>
     </div>
 
@@ -65,7 +65,7 @@
   </header>
 
   <!-- Sticky Room, Status & Subcontractor Trade Filter Bar -->
-  <section class="filter-shell">
+  <section id="filterShell" class="filter-shell">
     <div id="filterInner" class="filter-inner">
       <div class="chip-row-wrap">
         <button type="button" class="chip-nav-btn left hidden" data-chip-nav="roomChipsRow" data-dir="-1" aria-label="向左捲動位置">‹</button>
@@ -84,12 +84,21 @@
       </div>
       <div class="search-row">
         <div class="search-box">
-          <span class="search-icon">🔍</span>
-          <input id="searchInput" type="search" class="search-input" placeholder="搜尋物件、缺陷（如：漏水、門鎖、地磚）、判頭、序號..." />
-          <button type="button" id="searchClear" class="search-clear" style="display:none;">✕</button>
+          <span class="search-icon" aria-hidden="true">🔍</span>
+          <input id="searchInput" type="search" class="search-input" placeholder="搜尋物件、缺陷（如：漏水、門鎖、地磚）、判頭、序號..." aria-label="搜尋執修項目" />
+          <button type="button" id="searchClear" class="search-clear" style="display:none;" aria-label="清除搜尋">✕</button>
         </div>
-        <button type="button" id="btnToggleFilterWrap" class="batch-btn" title="展開顯示全部位置、狀態及判頭選項（免左右滑動）">⤢ 展開選項</button>
-        <button type="button" id="btnBatchDone" class="batch-btn" title="將目前篩選範圍未完成項目批量標記為已完成驗收">批量驗收</button>
+        <div class="search-tools">
+          <select id="sortSelect" class="sort-select" aria-label="排序方式" title="切換清單排序方式">
+            <option value="DEFAULT">⇅ 預設序號</option>
+            <option value="PRIORITY">⚠ 急項優先</option>
+            <option value="LONG_LEAD">⏳ 訂料/吊船優先</option>
+            <option value="ROOM">🚪 按位置排序</option>
+            <option value="PHOTOS">📷 有相片優先</option>
+          </select>
+          <button type="button" id="btnToggleFilterWrap" class="batch-btn" aria-expanded="false" title="展開顯示全部位置、狀態及判頭選項（免左右滑動）">⤢ 展開選項</button>
+          <button type="button" id="btnBatchDone" class="batch-btn" title="將目前篩選範圍內所有未完成項目批量標記為已完成驗收（可一鍵復原）">批量已執修</button>
+        </div>
       </div>
     </div>
   </section>
@@ -102,16 +111,16 @@
   </main>
 
   <!-- Floating Action Button: Add New Defect -->
-  <button type="button" id="fabAddDefect" class="fab-add">
-    <span style="font-size:20px;line-height:1;">＋</span>
+  <button type="button" id="fabAddDefect" class="fab-add" aria-label="新增 Defect 項目">
+    <span style="font-size:20px;line-height:1;" aria-hidden="true">＋</span>
     <span>新增 Defect</span>
   </button>
 
   <!-- Toast Notification -->
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <!-- Full-Screen Touch Photo Annotation Editor -->
-  <div id="photoEditorModal" class="photo-editor-overlay hidden">
+  <div id="photoEditorModal" class="photo-editor-overlay hidden" role="dialog" aria-modal="true" aria-label="相片紅圈標記編輯器">
     <div class="pe-topbar">
       <div id="peTitle" class="pe-title">標記瑕疵位置（手指拖拉畫紅圈／箭嘴）</div>
       <button type="button" id="peCancelBtn" class="icon-btn">取消</button>
@@ -137,25 +146,25 @@
   </div>
 
   <!-- Modal 1: Unit Picker -->
-  <div id="unitModal" class="modal-backdrop hidden">
+  <div id="unitModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="選擇檢查單位">
     <div class="modal-sheet">
       <div class="modal-header">
         <h2>選擇檢查單位</h2>
-        <button type="button" class="close-btn" data-close-modal="unitModal">✕</button>
+        <button type="button" class="close-btn" data-close-modal="unitModal" aria-label="關閉">✕</button>
       </div>
       <div id="unitModalBody" class="modal-body"></div>
     </div>
   </div>
 
   <!-- Modal 2: Add / Edit Defect -->
-  <div id="defectModal" class="modal-backdrop hidden">
+  <div id="defectModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="新增或編輯 Defect 項目">
     <div class="modal-sheet">
       <div class="modal-header">
         <h2 id="defectModalTitle">現場新增 Defect 項目</h2>
-        <button type="button" class="close-btn" data-close-modal="defectModal">✕</button>
+        <button type="button" class="close-btn" data-close-modal="defectModal" aria-label="關閉">✕</button>
       </div>
       <form id="defectForm" class="modal-body">
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="form-grid-2">
           <div class="form-group">
             <label for="fUnit">單位 *</label>
             <input id="fUnit" list="unitDatalist" class="form-control" placeholder="如 T1-35A" required />
@@ -181,7 +190,7 @@
           <div id="roomPickChips" class="pick-chips"></div>
         </div>
 
-        <div style="display:grid;grid-template-columns:1.25fr 1fr;gap:10px;">
+        <div class="form-grid-2 form-grid-item">
           <div class="form-group" style="margin-bottom:6px;">
             <label for="fItem">物件／項目 *</label>
             <input id="fItem" class="form-control" placeholder="點選下方或自行輸入" required />
@@ -202,7 +211,10 @@
         </div>
 
         <div class="form-group">
-          <label for="fLongLead">長週期訂料／高空吊船作業限制（可多選下方分類或自填類別）</label>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+            <label for="fLongLead" style="margin-bottom:0;">長週期訂料／高空吊船作業限制（可多選或自填）</label>
+            <button type="button" id="btnClearModalLongLead" class="btn-mini-clear" style="display:none;">✕ 清除分類</button>
+          </div>
           <input id="fLongLead" class="form-control" placeholder="已選專項分類（可多選下方標籤，或於自填欄新增類別）" />
           <div id="longLeadPickChips" class="pick-chips"></div>
           <div class="ll-custom-row" style="margin-top:7px;">
@@ -244,7 +256,7 @@
           </div>
           <div class="form-group" style="margin-bottom:0;">
             <label for="fSupplierNote">供應商／判頭備註</label>
-            <input id="fSupplierNote" type="text" class="form-control" style="padding:8px 10px;font-size:13.5px;" placeholder="如：PO 單號、供應商名稱、船期批次或吊船排期備註..." />
+            <input id="fSupplierNote" type="text" class="form-control" style="padding:8px 10px;font-size:13.5px;" placeholder="輸入 PO 單號、供應商回覆交期、船期或吊船排期備註..." />
           </div>
         </div>
 
@@ -268,14 +280,14 @@
   </div>
 
   <!-- Modal 3: Site Memo Word (.docx) Generator -->
-  <div id="memoModal" class="modal-backdrop hidden">
+  <div id="memoModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="生成判頭 Site Memo">
     <div class="modal-sheet">
       <div class="modal-header">
         <h2>📄 生成判頭 Site Memo (Word .docx)</h2>
-        <button type="button" class="close-btn" data-close-modal="memoModal">✕</button>
+        <button type="button" class="close-btn" data-close-modal="memoModal" aria-label="關閉">✕</button>
       </div>
       <div class="modal-body">
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="form-grid-2">
           <div class="form-group">
             <label for="memoUnitScope">1. 單位範圍</label>
             <select id="memoUnitScope" class="form-control">
@@ -304,7 +316,7 @@
 
         <div id="memoStatBox" class="memo-stat-box">計算符合項目中...</div>
 
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="form-grid-2">
           <div class="form-group">
             <label for="memoRefInput">檔案編號 Ref No.</label>
             <input id="memoRefInput" class="form-control" placeholder="如 PH-SM-20261224" />
@@ -320,7 +332,7 @@
           <input id="memoFromInput" class="form-control" placeholder="如：啟德澐璟執修組" />
         </div>
 
-        <details class="menu-section" style="padding:10px 12px;margin-bottom:12px;">
+        <details id="subconMapDetails" class="menu-section" style="padding:10px 12px;margin-bottom:12px;">
           <summary style="font-weight:700;font-size:13.5px;cursor:pointer;color:#1e3a8a;">👷 設定各工種對應「判頭公司名稱」（自動印於 Word 抬頭 To 欄）</summary>
           <p style="margin-top:6px;">如有填寫公司名，Word 會顯示「XX工程有限公司 (油漆)」；留空則顯示「油漆判頭」：</p>
           <div id="subconMapGrid" class="subcon-grid"></div>
@@ -334,23 +346,23 @@
     </div>
   </div>
 
-  <!-- Modal 4: 20-Unit Progress Summary -->
-  <div id="summaryModal" class="modal-backdrop hidden">
+  <!-- Modal 4: 30-Unit Progress Summary -->
+  <div id="summaryModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="全 30 戶統計總表">
     <div class="modal-sheet">
       <div class="modal-header">
         <h2>📊 全 30 戶交接驗收及執修統計總表</h2>
-        <button type="button" class="close-btn" data-close-modal="summaryModal">✕</button>
+        <button type="button" class="close-btn" data-close-modal="summaryModal" aria-label="關閉">✕</button>
       </div>
       <div id="summaryModalBody" class="modal-body"></div>
     </div>
   </div>
 
   <!-- Modal 5: Export / Photo Backup / Settings -->
-  <div id="menuModal" class="modal-backdrop hidden">
+  <div id="menuModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="備份相片包及設定">
     <div class="modal-sheet">
       <div class="modal-header">
         <h2>⚙️ 連相片備份包、Excel 及設定</h2>
-        <button type="button" class="close-btn" data-close-modal="menuModal">✕</button>
+        <button type="button" class="close-btn" data-close-modal="menuModal" aria-label="關閉">✕</button>
       </div>
       <div class="modal-body">
         <div class="menu-section" style="border-color:#99f6e4;background:#f0fdfa;">
@@ -419,11 +431,11 @@
   </div>
 
   <!-- Modal 6: Install as iOS / PWA Standalone App -->
-  <div id="installAppModal" class="modal-backdrop hidden">
+  <div id="installAppModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="安裝獨立全螢幕 App">
     <div class="modal-sheet">
       <div class="modal-header">
         <h2>📲 變身 iPhone / iPad 獨立全螢幕 App</h2>
-        <button type="button" class="close-btn" data-close-modal="installAppModal">✕</button>
+        <button type="button" class="close-btn" data-close-modal="installAppModal" aria-label="關閉">✕</button>
       </div>
       <div class="modal-body">
         <div class="app-install-hero">

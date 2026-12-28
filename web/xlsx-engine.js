@@ -426,10 +426,7 @@
       if (e.method === 0) return dec.decode(raw);
       if (e.method === 8) {
         const ds = new DecompressionStream('deflate-raw');
-        const writer = ds.writable.getWriter();
-        writer.write(raw);
-        writer.close();
-        const buf = await new Response(ds.readable).arrayBuffer();
+        const buf = await new Response(new Blob([raw]).stream().pipeThrough(ds)).arrayBuffer();
         return dec.decode(buf);
       }
       throw new Error('不支援的壓縮格式');
@@ -454,8 +451,8 @@
     const rowNodes = shDoc.getElementsByTagName('row');
     const parsed = [];
 
-    for (let i = 1; i < rowNodes.length; i++) {
-      const cells = rowNodes[i].getElementsByTagName('c');
+    function readRowMap(rowNode) {
+      const cells = rowNode.getElementsByTagName('c');
       const map = {};
       for (let j = 0; j < cells.length; j++) {
         const c = cells[j];
@@ -474,88 +471,73 @@
         }
         map[ref] = val.trim();
       }
-      if (!map.B && !map.F) continue;
-      // Support 21-column (with 訂貨狀態..供應商備註 at L..P), 16-column (with 長週期訂料/吊船限制 at K), 15-column, and original 11-column v6/v7 formats
-      const hdrText = (rowNodes[0] && rowNodes[0].textContent) ? rowNodes[0].textContent : '';
-      const hasTradeCol = hdrText.includes('判頭');
-      const hasLongLeadCol = hdrText.includes('長週期') || hdrText.includes('吊船');
-      const hasOrderCols = hdrText.includes('訂貨狀態') || hdrText.includes('預計到貨');
-      if (hasTradeCol && hasLongLeadCol && hasOrderCols) {
-        parsed.push({
-          id: parseInt(map.A, 10) || i,
-          unit: map.B || '',
-          date: map.C || '',
-          inspector: map.D || '',
-          room: map.E || '',
-          item: map.F || '',
-          trade: map.G || '',
-          defect: map.H || '',
-          remark: map.I || '',
-          status: map.J === '物管未收貨' ? '未通過驗收' : (map.J || '待跟進'),
-          longLead: map.K || '',
-          orderStatus: map.L || '',
-          orderDate: map.M || '',
-          etaDate: map.N || '',
-          actualDate: map.O || '',
-          supplierNote: map.P || '',
-          doneDate: map.Q || '',
-          page: map.R || '',
-          siteNote: map.S || '',
-          updatedAt: map.U || ''
-        });
-      } else if (hasTradeCol && hasLongLeadCol) {
-        parsed.push({
-          id: parseInt(map.A, 10) || i,
-          unit: map.B || '',
-          date: map.C || '',
-          inspector: map.D || '',
-          room: map.E || '',
-          item: map.F || '',
-          trade: map.G || '',
-          defect: map.H || '',
-          remark: map.I || '',
-          status: map.J === '物管未收貨' ? '未通過驗收' : (map.J || '待跟進'),
-          longLead: map.K || '',
-          doneDate: map.L || '',
-          page: map.M || '',
-          siteNote: map.N || '',
-          updatedAt: map.P || ''
-        });
-      } else if (hasTradeCol) {
-        parsed.push({
-          id: parseInt(map.A, 10) || i,
-          unit: map.B || '',
-          date: map.C || '',
-          inspector: map.D || '',
-          room: map.E || '',
-          item: map.F || '',
-          trade: map.G || '',
-          defect: map.H || '',
-          remark: map.I || '',
-          status: map.J === '物管未收貨' ? '未通過驗收' : (map.J || '待跟進'),
-          longLead: '',
-          doneDate: map.K || '',
-          page: map.L || '',
-          siteNote: map.M || '',
-          updatedAt: map.O || ''
-        });
-      } else {
-        parsed.push({
-          id: parseInt(map.A, 10) || i,
-          unit: map.B || '',
-          date: map.C || '',
-          inspector: map.D || '',
-          room: map.E || '',
-          item: map.F || '',
-          defect: map.G || '',
-          remark: map.H || '',
-          status: map.I || '待跟進',
-          doneDate: map.J || '',
-          page: map.K || '',
-          siteNote: map.L || '',
-          updatedAt: map.M || ''
-        });
+      return map;
+    }
+
+    // Properly resolve header row (supports both inlineStr and Microsoft Excel re-saved sharedStrings.xml)
+    const headerMap = rowNodes.length > 0 ? readRowMap(rowNodes[0]) : {};
+    const hdrEntries = Object.entries(headerMap);
+    const hdrText = hdrEntries.map(([, v]) => v).join('|');
+    const findCol = (patterns) => {
+      for (const p of patterns) {
+        const hit = hdrEntries.find(([, v]) => p.test(v));
+        if (hit) return hit[0];
       }
+      return null;
+    };
+
+    const hasTradeCol = hdrText.includes('判頭');
+    const hasLongLeadCol = hdrText.includes('長週期') || hdrText.includes('吊船');
+    const hasOrderCols = hdrText.includes('訂貨狀態') || hdrText.includes('預計到貨');
+
+    // Dynamic header-based lookup with exact positional fallbacks for legacy 11/15/16/21-col files
+    const colId = findCol([/序號/, /^ID$/i]) || 'A';
+    const colUnit = findCol([/單位/]) || 'B';
+    const colDate = findCol([/驗樓日期/]) || 'C';
+    const colInspector = findCol([/驗收人員/, /檢查人員/]) || 'D';
+    const colRoom = findCol([/位置/, /房間/]) || 'E';
+    const colItem = findCol([/物件/, /項目/]) || 'F';
+    const colTrade = findCol([/判頭/, /工種/]) || (hasTradeCol ? 'G' : null);
+    const colDefect = findCol([/缺陷/]) || (hasTradeCol ? 'H' : 'G');
+    const colRemark = findCol([/備註\/詳情/, /原報告備註/]) || (hasTradeCol ? 'I' : 'H');
+    const colStatus = findCol([/驗收狀態/, /^狀態$/]) || (hasTradeCol ? 'J' : 'I');
+    const colLongLead = findCol([/長週期/, /吊船限制/]) || (hasTradeCol && hasLongLeadCol ? 'K' : null);
+    const colOrderStatus = findCol([/訂貨狀態/]) || (hasTradeCol && hasLongLeadCol && hasOrderCols ? 'L' : null);
+    const colOrderDate = findCol([/訂貨日期/]) || (hasTradeCol && hasLongLeadCol && hasOrderCols ? 'M' : null);
+    const colEtaDate = findCol([/預計到貨/]) || (hasTradeCol && hasLongLeadCol && hasOrderCols ? 'N' : null);
+    const colActualDate = findCol([/實際到貨/]) || (hasTradeCol && hasLongLeadCol && hasOrderCols ? 'O' : null);
+    const colSupplierNote = findCol([/供應商/]) || (hasTradeCol && hasLongLeadCol && hasOrderCols ? 'P' : null);
+    const colDoneDate = findCol([/完成日期/]) || (hasTradeCol ? (hasLongLeadCol ? (hasOrderCols ? 'Q' : 'L') : 'K') : 'J');
+    const colPage = findCol([/來源頁數/, /頁數/]) || (hasTradeCol ? (hasLongLeadCol ? (hasOrderCols ? 'R' : 'M') : 'L') : 'K');
+    const colSiteNote = findCol([/聯合驗收紀錄/, /驗收紀錄/, /執修要求/]) || (hasTradeCol ? (hasLongLeadCol ? (hasOrderCols ? 'S' : 'N') : 'M') : 'L');
+    const colUpdatedAt = findCol([/最後更新/]) || (hasTradeCol ? (hasLongLeadCol ? (hasOrderCols ? 'U' : 'P') : 'O') : 'M');
+
+    for (let i = 1; i < rowNodes.length; i++) {
+      const map = readRowMap(rowNodes[i]);
+      if (!map[colUnit] && !map[colItem]) continue;
+      const rawStatus = map[colStatus] || '待跟進';
+      parsed.push({
+        id: parseInt(map[colId], 10) || i,
+        unit: map[colUnit] || '',
+        date: map[colDate] || '',
+        inspector: map[colInspector] || '',
+        room: map[colRoom] || '',
+        item: map[colItem] || '',
+        trade: colTrade ? (map[colTrade] || '') : '',
+        defect: map[colDefect] || '',
+        remark: map[colRemark] || '',
+        status: rawStatus === '物管未收貨' ? '未通過驗收' : rawStatus,
+        longLead: colLongLead ? (map[colLongLead] || '') : '',
+        orderStatus: colOrderStatus ? (map[colOrderStatus] || '') : '',
+        orderDate: colOrderDate ? (map[colOrderDate] || '') : '',
+        etaDate: colEtaDate ? (map[colEtaDate] || '') : '',
+        actualDate: colActualDate ? (map[colActualDate] || '') : '',
+        supplierNote: colSupplierNote ? (map[colSupplierNote] || '') : '',
+        doneDate: map[colDoneDate] || '',
+        page: map[colPage] || '',
+        siteNote: map[colSiteNote] || '',
+        updatedAt: map[colUpdatedAt] || ''
+      });
     }
     return parsed;
   }

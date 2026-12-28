@@ -132,10 +132,7 @@
         dataBytes = raw;
       } else if (method === 8) {
         const ds = new DecompressionStream('deflate-raw');
-        const writer = ds.writable.getWriter();
-        writer.write(raw);
-        writer.close();
-        const buf = await new Response(ds.readable).arrayBuffer();
+        const buf = await new Response(new Blob([raw]).stream().pipeThrough(ds)).arrayBuffer();
         dataBytes = new Uint8Array(buf);
       } else {
         throw new Error('不支援的 ZIP 壓縮算法');
@@ -156,9 +153,13 @@
   }
 
   function dataUrlToBytes(dataUrl) {
-    const idx = dataUrl.indexOf(',');
-    const meta = dataUrl.slice(0, idx);
-    const b64 = dataUrl.slice(idx + 1);
+    const str = String(dataUrl || '');
+    const idx = str.indexOf(',');
+    if (idx < 0) {
+      return { bytes: new Uint8Array(0), ext: 'jpg' };
+    }
+    const meta = str.slice(0, idx);
+    const b64 = str.slice(idx + 1);
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);

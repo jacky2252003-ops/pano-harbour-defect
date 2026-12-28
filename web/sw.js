@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pano-defect-tracker-v13-chip-scroll';
+const CACHE_NAME = 'pano-defect-tracker-v17-trade-rules';
 const ASSETS = [
   './',
   './index.html',

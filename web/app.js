@@ -9,7 +9,7 @@
   const STORE_STATE = 'appState';
   const STORE_PHOTOS = 'photos';
 
-  const DATA_SCHEMA_VERSION = 9;
+  const DATA_SCHEMA_VERSION = 10;
 
   const TRADES = [
     '油漆',
@@ -202,11 +202,12 @@
       return isBalconyOrUP(r) ? '幕牆' : '油漆';
     }
 
-    // 2. 機電細分：消防 / 照明 / 空調
+    // 2. 機電細分：消防 / 照明（含插蘇、MCB、對講機、門鐘、家居網絡設備箱）/ 空調
     if (/(消防|煙霧感應器)/i.test(s)) {
       return '機電/消防';
     }
-    if (/(^燈$|燈\/燈制|燈制|筒燈|燈帶)/i.test(s)) {
+    if (/(^燈$|燈\/燈制|燈制|筒燈|燈帶|插蘇|電制|MCB|對講機|門鐘|家居網絡設備箱|網絡)/i.test(s) &&
+        !/(頂櫃|櫃飾面)/.test(s)) {
       return '機電/照明';
     }
     if (/(冷氣|空調|浴室寶|抽氣扇)/i.test(s)) {
@@ -229,13 +230,16 @@
       return '機電/水喉/潔具';
     }
 
-    // 6. 廚櫃 vs 其他機電/家電（避免雪櫃頂櫃、電箱櫃飾面誤歸家電）
-    if (/(廚櫃|抽櫃|雪櫃頂櫃|櫃內垃圾桶|垃圾桶底)/i.test(s) ||
+    // 6. 廚櫃（含凍酒杯機／凍杯機）vs 其他/待定（地暖、化妝品雪櫃、煤氣指示）vs 機電/家電
+    if (/(廚櫃|抽櫃|雪櫃頂櫃|櫃內垃圾桶|垃圾桶底|凍酒杯機|凍杯機)/i.test(s) ||
         (/(地櫃|收納盒|垃圾筒|垃圾桶|掛通|掛件)/.test(s) && /(廚房|水吧|前廳)/.test(r))) {
       return '廚櫃';
     }
-    if (/(爐|洗衣機|雪櫃|抽油煙機|電制|插蘇|電暖地板|酒櫃|咖啡機|凍酒杯機|MCB|網絡|暖杯櫃|對講機|門鐘|洗碗|真空包裝|煤氣)/i.test(s) &&
-        !/(頂櫃|櫃飾面)/.test(s)) {
+    if (/(電暖地板|地暖|化妝品雪櫃|煤氣指示)/i.test(s)) {
+      return '其他/待定';
+    }
+    if (/(爐|洗衣機|雪櫃|抽油煙機|酒櫃|咖啡機|暖杯櫃|洗碗|真空包裝)/i.test(s) &&
+        !/(頂櫃|櫃飾面|化妝品雪櫃)/.test(s)) {
       return '機電/家電';
     }
 
@@ -319,6 +323,7 @@
     selectedTrade: 'ALL',
     filterExpanded: false,
     searchQuery: '',
+    sortMode: 'DEFAULT',
     renderLimit: 80,
     lastUndo: null,
     settings: {
@@ -393,11 +398,13 @@
     return dbPromise;
   }
 
-  async function saveStateToIdb(defects) {
+  async function saveStateToIdb(defects, savedAt) {
     try {
       const db = await openIdb();
       const tx = db.transaction(STORE_STATE, 'readwrite');
-      tx.objectStore(STORE_STATE).put(defects, 'defects');
+      const store = tx.objectStore(STORE_STATE);
+      store.put(defects, 'defects');
+      store.put({ savedAt: savedAt || Date.now(), count: Array.isArray(defects) ? defects.length : 0 }, 'defects_meta');
     } catch (_) {}
   }
 
@@ -407,6 +414,20 @@
       return await new Promise((resolve) => {
         const tx = db.transaction(STORE_STATE, 'readonly');
         const req = tx.objectStore(STORE_STATE).get('defects');
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function loadStateMetaFromIdb() {
+    try {
+      const db = await openIdb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction(STORE_STATE, 'readonly');
+        const req = tx.objectStore(STORE_STATE).get('defects_meta');
         req.onsuccess = () => resolve(req.result || null);
         req.onerror = () => resolve(null);
       });
@@ -515,10 +536,10 @@
   async function mergeSavedWithV7Master(savedRecords) {
     const masterList = (window.INITIAL_DEFECTS || []).map(normalizeRecord);
     const idMap = window.V6_TO_V7_ID_MAP || {};
-    const hasV7NewUnits = savedRecords.some(r => !r && false) ||
+    const hasV7NewUnits =
       savedRecords.some(r => r && !r.isAdded && r.page !== '現場新增' && r.unit === 'T2-36B');
 
-    // Case 1: Already on 30-unit v7 numbering — just normalize trade names (水喉/潔具 & 機電/水喉 -> 機電/水喉/潔具)
+    // Case 1: Already on 30-unit v7 numbering — lossless trade normalization & v10 reclassification
     if (hasV7NewUnits) {
       return savedRecords.map((raw, idx) => {
         const origItem = String(raw.item || '').trim();
@@ -532,7 +553,9 @@
         const rec = normalizeRecord({ ...raw, item: nextItem }, idx);
         const prevNorm = normalizeTradeName(raw.trade);
         const oldDef = normalizeTradeName(inferTradeV7(origItem));
-        if (!prevNorm || prevNorm === oldDef || forceTrade) {
+        const wasV9ElectricDefault =
+          prevNorm === '機電/家電' && /(電暖地板|地暖)/i.test(origItem);
+        if (!prevNorm || prevNorm === oldDef || wasV9ElectricDefault || forceTrade) {
           rec.trade = inferTrade(rec.item, rec.room);
         } else {
           rec.trade = prevNorm;
@@ -664,13 +687,52 @@
     return [...migratedAdded, ...masterList];
   }
 
+  function syncBodyScrollLock() {
+    const lockOpen = !document.getElementById('lockOverlay').classList.contains('hidden');
+    const peOpen = !document.getElementById('photoEditorModal').classList.contains('hidden');
+    const anyModalOpen = Array.from(document.querySelectorAll('.modal-backdrop')).some(el => !el.classList.contains('hidden'));
+    document.body.classList.toggle('body-locked', lockOpen || peOpen || anyModalOpen);
+  }
+
+  function openModal(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.remove('hidden');
+    const body = el.querySelector('.modal-body');
+    if (body) body.scrollTop = 0;
+    syncBodyScrollLock();
+  }
+
+  function closeModal(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.add('hidden');
+    syncBodyScrollLock();
+  }
+
+  function getValidPhotoCount(d) {
+    if (!d || !Array.isArray(d.photoIds) || !d.photoIds.length) return 0;
+    let count = 0;
+    for (const pid of d.photoIds) {
+      if (state.photoCache.has(pid)) count++;
+    }
+    return count;
+  }
+
   function persistData(statusMsg) {
+    const savedAt = Date.now();
+    let lsOk = false;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state.defects));
+      lsOk = true;
     } catch (e) {
       console.warn('localStorage warning, IndexedDB handles full persistence', e);
     }
-    saveStateToIdb(state.defects);
+    if (lsOk) {
+      state.settings.localStorageSavedAt = savedAt;
+      saveSettings();
+    }
+    saveStateToIdb(state.defects, savedAt);
     const el = document.getElementById('saveIndicator');
     if (el) {
       const t = new Date();
@@ -699,8 +761,9 @@
 
     if (allowUndo && state.lastUndo) {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.textContent = '復原';
-      btn.style.cssText = 'margin-left:10px;background:#3b82f6;color:#fff;border:none;border-radius:99px;padding:2px 9px;font-weight:700;cursor:pointer;pointer-events:auto;';
+      btn.className = 'toast-undo-btn';
       btn.onclick = performUndo;
       el.style.pointerEvents = 'auto';
       el.appendChild(btn);
@@ -712,16 +775,37 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       el.classList.add('hidden');
-    }, allowUndo ? 4500 : 2300);
+    }, allowUndo ? 5500 : 2500);
   }
 
   function performUndo() {
     if (!state.lastUndo) return;
-    const { id, prev } = state.lastUndo;
+    const undoData = state.lastUndo;
+    state.lastUndo = null;
+
+    if (undoData.type === 'batch' && Array.isArray(undoData.items)) {
+      const byId = new Map(state.defects.map(d => [d.id, d]));
+      let restored = 0;
+      for (const entry of undoData.items) {
+        const target = byId.get(entry.id);
+        if (target) {
+          Object.assign(target, entry.prev);
+          restored++;
+        }
+      }
+      persistData();
+      renderAll();
+      showToast(`已復原批量操作（還原 ${restored} 項）`);
+      return;
+    }
+
+    const { id, prev } = undoData;
     const target = state.defects.find(d => d.id === id);
     if (target) {
       Object.assign(target, prev);
-      state.lastUndo = null;
+      if (state.openLongLeadCardId === id && target.status !== '待訂料/吊船') {
+        state.openLongLeadCardId = null;
+      }
       persistData();
       renderAll();
       showToast(`已復原 #${id}`);
@@ -759,7 +843,7 @@
   function matchesStatusFilter(d, filter) {
     if (filter === 'ALL') return true;
     if (filter === 'OPEN') return d.status !== '已執修' && d.status !== '可接受';
-    if (filter === 'HAS_PHOTO') return Array.isArray(d.photoIds) && d.photoIds.length > 0;
+    if (filter === 'HAS_PHOTO') return getValidPhotoCount(d) > 0;
     if (filter === 'LONG_LEAD') return isLongLeadItem(d);
     if (filter === 'GONDOLA') return isGondolaAffected(d);
     if (filter === 'LL_ARRIVED') return isOrderArrived(d) && d.status !== '已執修' && d.status !== '可接受';
@@ -767,9 +851,30 @@
     return d.status === filter;
   }
 
+  function hasActiveFilters() {
+    return (
+      state.selectedRoom !== 'ALL' ||
+      state.selectedStatus !== 'ALL' ||
+      state.selectedTrade !== 'ALL' ||
+      state.searchQuery.trim() !== '' ||
+      state.sortMode !== 'DEFAULT'
+    );
+  }
+
+  function statusPriorityRank(st) {
+    if (st === '未通過驗收') return 0;
+    if (st === '需重執') return 1;
+    if (st === '待訂料/吊船') return 2;
+    if (st === '需覆核') return 3;
+    if (st === '待跟進') return 4;
+    if (st === '可接受') return 5;
+    if (st === '已執修') return 6;
+    return 4;
+  }
+
   function getFilteredDefects() {
     const q = state.searchQuery.trim().toLowerCase();
-    return getUnitDefects().filter(d => {
+    const list = getUnitDefects().filter(d => {
       if (state.selectedRoom !== 'ALL' && d.room !== state.selectedRoom) return false;
       if (!matchesStatusFilter(d, state.selectedStatus)) return false;
       if (state.selectedTrade !== 'ALL' && d.trade !== state.selectedTrade) return false;
@@ -779,6 +884,21 @@
       }
       return true;
     });
+
+    if (state.sortMode === 'PRIORITY') {
+      list.sort((a, b) => statusPriorityRank(a.status) - statusPriorityRank(b.status) || (a.id - b.id));
+    } else if (state.sortMode === 'LONG_LEAD') {
+      list.sort((a, b) => {
+        const ao = isOrderOverdue(a) ? 0 : (isLongLeadItem(a) ? 1 : 2);
+        const bo = isOrderOverdue(b) ? 0 : (isLongLeadItem(b) ? 1 : 2);
+        return ao - bo || (a.id - b.id);
+      });
+    } else if (state.sortMode === 'ROOM') {
+      list.sort((a, b) => String(a.room || '').localeCompare(String(b.room || ''), 'zh-HK') || (a.id - b.id));
+    } else if (state.sortMode === 'PHOTOS') {
+      list.sort((a, b) => getValidPhotoCount(b) - getValidPhotoCount(a) || (a.id - b.id));
+    }
+    return list;
   }
 
   function escHtml(s) {
@@ -793,6 +913,38 @@
     return escHtml(s).replace(/'/g, '&#39;');
   }
 
+  function renderUnitMetaBanner(filteredCount) {
+    const unitDefects = getUnitDefects();
+    const total = unitDefects.length;
+    let done = 0, longLead = 0, photos = 0;
+    for (const d of unitDefects) {
+      if (d.status === '已執修' || d.status === '可接受') done++;
+      else if (d.status === '待訂料/吊船') longLead++;
+      photos += getValidPhotoCount(d);
+    }
+    const totalUnitsCount = getSortedUnits().length;
+    const banner = document.getElementById('unitMetaBanner');
+    if (!banner) return;
+
+    const activeFilter = hasActiveFilters();
+    const countVal = filteredCount != null ? filteredCount : getFilteredDefects().length;
+    const filterPillHtml = activeFilter
+      ? `<span class="active-filter-bar">🔍 符合條件：<strong>${countVal}</strong> / ${total} 項 <button type="button" id="btnResetFilters" class="reset-filter-btn">✕ 清除篩選</button></span>`
+      : '';
+
+    if (state.selectedUnit === 'ALL' || unitDefects.length === 0) {
+      banner.innerHTML =
+        `<span>顯示範圍：<strong>全部 ${totalUnitsCount} 個單位 (${total} 項)</strong> — 點左上角切換指定單位逐間房驗收</span>` +
+        filterPillHtml;
+    } else {
+      const sample = unitDefects.find(d => !d.isAdded && d.date) || unitDefects[0];
+      banner.innerHTML =
+        `<span>單位：<strong>${escHtml(state.selectedUnit)}</strong> ｜ 原驗樓日期：${escHtml(sample.date || '—')}</span>` +
+        `<span>尚待跟進/執修：<strong>${total - done} 項</strong>${longLead ? `（含訂料/吊船 ${longLead} 項）` : ''} · 相片 ${photos} 張</span>` +
+        filterPillHtml;
+    }
+  }
+
   function renderHeader() {
     const unitDefects = getUnitDefects();
     const total = unitDefects.length;
@@ -802,7 +954,7 @@
       else if (d.status === '待訂料/吊船') longLead++;
       else if (d.status === '未通過驗收') unpassed++;
       else if (d.status === '需重執') rework++;
-      if (Array.isArray(d.photoIds)) photos += d.photoIds.length;
+      photos += getValidPhotoCount(d);
     }
     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
 
@@ -829,15 +981,7 @@
     if (llFill) llFill.style.width = (total ? (longLead / total) * 100 : 0) + '%';
     document.getElementById('progressFillRework').style.width = (total ? ((unpassed + rework) / total) * 100 : 0) + '%';
 
-    const banner = document.getElementById('unitMetaBanner');
-    if (state.selectedUnit === 'ALL' || unitDefects.length === 0) {
-      banner.innerHTML = `<span>顯示範圍：<strong>全部 ${totalUnitsCount} 個單位 (${total} 項)</strong> — 點左上角切換指定單位逐間房驗收</span>`;
-    } else {
-      const sample = unitDefects[0];
-      banner.innerHTML =
-        `<span>單位：<strong>${escHtml(state.selectedUnit)}</strong> ｜ 原驗樓日期：${escHtml(sample.date || '—')}</span>` +
-        `<span>尚待跟進/執修：<strong>${total - done} 項</strong>${longLead ? `（含訂料/吊船 ${longLead} 項）` : ''} · 相片 ${photos} 張</span>`;
-    }
+    renderUnitMetaBanner();
   }
 
   function renderFilterChips() {
@@ -856,13 +1000,14 @@
       state.selectedRoom = 'ALL';
     }
     const roomRow = document.getElementById('roomChipsRow');
-    let roomHtml = `<button class="chip ${state.selectedRoom === 'ALL' ? 'active' : ''}" data-room="ALL">全部位置 <span class="cnt">${unitDefects.length}</span></button>`;
+    let roomHtml = `<button type="button" class="chip ${state.selectedRoom === 'ALL' ? 'active' : ''}" aria-pressed="${state.selectedRoom === 'ALL'}" data-room="ALL">全部位置 <span class="cnt">${unitDefects.length}</span></button>`;
     for (const [room, st] of roomMap.entries()) {
       const isDone = st.total > 0 && st.open === 0;
-      const active = state.selectedRoom === room ? 'active' : '';
+      const isActive = state.selectedRoom === room;
+      const active = isActive ? 'active' : '';
       const doneCls = isDone ? 'room-done' : '';
       const badge = isDone ? '✓' : `${st.open}/${st.total}`;
-      roomHtml += `<button class="chip ${doneCls} ${active}" data-room="${escAttr(room)}">${escHtml(room)} <span class="cnt">${badge}</span></button>`;
+      roomHtml += `<button type="button" class="chip ${doneCls} ${active}" aria-pressed="${isActive}" data-room="${escAttr(room)}">${escHtml(room)} <span class="cnt">${badge}</span></button>`;
     }
     roomRow.innerHTML = roomHtml;
 
@@ -895,7 +1040,7 @@
       if (isGondolaAffected(d)) counts.GONDOLA++;
       if (isOrderArrived(d) && d.status !== '已執修' && d.status !== '可接受') counts.LL_ARRIVED++;
       if (isOrderOverdue(d)) counts.LL_OVERDUE++;
-      if (Array.isArray(d.photoIds) && d.photoIds.length > 0) counts.HAS_PHOTO++;
+      if (getValidPhotoCount(d) > 0) counts.HAS_PHOTO++;
       const tr = d.trade || '其他/待定';
       tradeCounts.set(tr, (tradeCounts.get(tr) || 0) + 1);
     }
@@ -921,16 +1066,18 @@
       { key: '已執修', label: '已執修' },
       { key: '可接受', label: '可接受' }
     ];
-    document.getElementById('statusChipsRow').innerHTML = statusDefs.map(s =>
-      `<button class="chip ${state.selectedStatus === s.key ? 'active' : ''}" data-status-filter="${s.key}">${s.label} <span class="cnt">${counts[s.key] || 0}</span></button>`
-    ).join('');
+    document.getElementById('statusChipsRow').innerHTML = statusDefs.map(s => {
+      const isAct = state.selectedStatus === s.key;
+      return `<button type="button" class="chip ${isAct ? 'active' : ''}" aria-pressed="${isAct}" data-status-filter="${s.key}">${s.label} <span class="cnt">${counts[s.key] || 0}</span></button>`;
+    }).join('');
 
     // 3. Trade chips
-    let tradeHtml = `<button class="chip ${state.selectedTrade === 'ALL' ? 'active' : ''}" data-trade-filter="ALL">👷 全部判頭 <span class="cnt">${roomScoped.length}</span></button>`;
+    let tradeHtml = `<button type="button" class="chip ${state.selectedTrade === 'ALL' ? 'active' : ''}" aria-pressed="${state.selectedTrade === 'ALL'}" data-trade-filter="ALL">👷 全部判頭 <span class="cnt">${roomScoped.length}</span></button>`;
     for (const tr of TRADES) {
       const c = tradeCounts.get(tr) || 0;
       if (c === 0 && state.selectedTrade !== tr) continue;
-      tradeHtml += `<button class="chip ${state.selectedTrade === tr ? 'active' : ''}" data-trade-filter="${escAttr(tr)}">${escHtml(tr)} <span class="cnt">${c}</span></button>`;
+      const isAct = state.selectedTrade === tr;
+      tradeHtml += `<button type="button" class="chip ${isAct ? 'active' : ''}" aria-pressed="${isAct}" data-trade-filter="${escAttr(tr)}">${escHtml(tr)} <span class="cnt">${c}</span></button>`;
     }
     document.getElementById('tradeChipsRow').innerHTML = tradeHtml;
     requestAnimationFrame(updateAllChipNavArrows);
@@ -1170,12 +1317,13 @@
     const listEl = document.getElementById('cardsList');
     const loadMoreWrap = document.getElementById('loadMoreWrap');
     const filtered = getFilteredDefects();
+    renderUnitMetaBanner(filtered.length);
 
     if (filtered.length === 0) {
       listEl.innerHTML = `<div class="empty-state">
         <div style="font-size:30px;margin-bottom:8px;">📋</div>
         <div style="font-weight:700;font-size:16px;color:#0f172a;margin-bottom:4px;">此篩選條件下沒有項目</div>
-        <div style="font-size:13.5px;">可切換其他房間／狀態／判頭工種，或點右下角「＋新增 Defect」即時影相補錄</div>
+        <div style="font-size:13.5px;">可點上方「✕ 清除篩選」、切換其他房間／狀態／判頭，或點右下角「＋新增 Defect」補錄</div>
       </div>`;
       loadMoreWrap.innerHTML = '';
       return;
@@ -1198,7 +1346,7 @@
         `<option value="${escAttr(tr)}" ${d.trade === tr ? 'selected' : ''}>👷 ${escHtml(tr)}</option>`
       ).join('');
 
-      const pCount = Array.isArray(d.photoIds) ? d.photoIds.filter(pid => state.photoCache.has(pid)).length : 0;
+      const pCount = getValidPhotoCount(d);
 
       return `<article class="defect-card" data-status="${escAttr(d.status)}" data-card-id="${d.id}">
         <div class="card-top">
@@ -1209,9 +1357,11 @@
             <span class="room-item-title"><span class="room-label">${escHtml(d.room)}</span> · ${escHtml(d.item)}</span>
           </div>
           <div class="card-right-meta">
-            <select class="trade-select-mini" data-trade-id="${d.id}" title="負責判頭／工種">${tradeOptionsHtml}</select>
-            <span class="status-pill" data-status="${escAttr(d.status)}">${escHtml(d.status)}</span>
-            <button type="button" class="edit-mini-btn" data-action="edit" data-id="${d.id}" title="編輯項目詳情">✎</button>
+            <select class="trade-select-mini" data-trade-id="${d.id}" title="負責判頭／工種" aria-label="負責判頭工種">${tradeOptionsHtml}</select>
+            <div class="card-right-actions">
+              <span class="status-pill" data-status="${escAttr(d.status)}">${escHtml(d.status)}</span>
+              <button type="button" class="edit-mini-btn" data-action="edit" data-id="${d.id}" title="編輯項目詳情" aria-label="編輯項目 #${d.id}">✎</button>
+            </div>
           </div>
         </div>
 
@@ -1227,19 +1377,19 @@
 
         <!-- Primary Walkthrough Action Row: Inspection Passed / Not Passed / Camera / Album -->
         <div class="primary-actions">
-          <button type="button" class="act-btn act-done ${d.status === '已執修' ? 'selected' : ''}" data-action="status" data-id="${d.id}" data-st="已執修">✓ 驗收合格</button>
-          <button type="button" class="act-btn act-pmreject ${d.status === '未通過驗收' ? 'selected' : ''}" data-action="status" data-id="${d.id}" data-st="未通過驗收">⚠ 未通過驗收</button>
+          <button type="button" class="act-btn act-done ${d.status === '已執修' ? 'selected' : ''}" aria-pressed="${d.status === '已執修'}" data-action="status" data-id="${d.id}" data-st="已執修">✓ 驗收合格</button>
+          <button type="button" class="act-btn act-pmreject ${d.status === '未通過驗收' ? 'selected' : ''}" aria-pressed="${d.status === '未通過驗收'}" data-action="status" data-id="${d.id}" data-st="未通過驗收">⚠ 未通過驗收</button>
           <button type="button" class="act-btn act-camera" data-action="camera" data-id="${d.id}">📷 影相${pCount ? ` (${pCount})` : ''}</button>
-          <button type="button" class="act-btn act-album" data-action="album" data-id="${d.id}" title="從手機相簿揀選多張相片">🖼</button>
+          <button type="button" class="act-btn act-album" data-action="album" data-id="${d.id}" title="從手機相簿揀選多張相片" aria-label="從相簿加入相片">相簿</button>
         </div>
 
         <!-- Secondary Status Row (including Long Lead / External Gondola Scheduling) -->
         <div class="status-actions">
-          <button type="button" class="act-btn sub-act act-longlead ${d.status === '待訂料/吊船' ? 'selected' : ''}" data-action="status" data-id="${d.id}" data-st="待訂料/吊船" title="長週期物料訂購或受外牆吊船 (BMU) 排期限制">⏳ 訂料/吊船</button>
-          <button type="button" class="act-btn sub-act act-rework ${d.status === '需重執' ? 'selected' : ''}" data-action="status" data-id="${d.id}" data-st="需重執">✗ 需重執</button>
-          <button type="button" class="act-btn sub-act act-review ${d.status === '需覆核' ? 'selected' : ''}" data-action="status" data-id="${d.id}" data-st="需覆核">? 待覆檢</button>
-          <button type="button" class="act-btn sub-act act-accept ${d.status === '可接受' ? 'selected' : ''}" data-action="status" data-id="${d.id}" data-st="可接受">— 可接受</button>
-          <button type="button" class="act-btn sub-act act-pending ${d.status === '待跟進' ? 'selected' : ''}" data-action="status" data-id="${d.id}" data-st="待跟進">↺ 待跟進</button>
+          <button type="button" class="act-btn sub-act act-longlead ${d.status === '待訂料/吊船' ? 'selected' : ''}" aria-pressed="${d.status === '待訂料/吊船'}" data-action="status" data-id="${d.id}" data-st="待訂料/吊船" title="長週期物料訂購或受外牆吊船 (BMU) 排期限制">⏳ 訂料/吊船</button>
+          <button type="button" class="act-btn sub-act act-rework ${d.status === '需重執' ? 'selected' : ''}" aria-pressed="${d.status === '需重執'}" data-action="status" data-id="${d.id}" data-st="需重執">✗ 需重執</button>
+          <button type="button" class="act-btn sub-act act-review ${d.status === '需覆核' ? 'selected' : ''}" aria-pressed="${d.status === '需覆核'}" data-action="status" data-id="${d.id}" data-st="需覆核">? 待覆檢</button>
+          <button type="button" class="act-btn sub-act act-accept ${d.status === '可接受' ? 'selected' : ''}" aria-pressed="${d.status === '可接受'}" data-action="status" data-id="${d.id}" data-st="可接受">— 可接受</button>
+          <button type="button" class="act-btn sub-act act-pending ${d.status === '待跟進' ? 'selected' : ''}" aria-pressed="${d.status === '待跟進'}" data-action="status" data-id="${d.id}" data-st="待跟進">↺ 待跟進</button>
         </div>
 
         ${buildPhotoStripHtml(d)}
@@ -1249,7 +1399,7 @@
             <input type="text" class="note-input" data-note-id="${d.id}" placeholder="輸入聯合驗收紀錄／工程執修要求（自動印入 Word Site Memo）..." value="${escAttr(d.siteNote || '')}" />
             ${d.doneDate ? `<span class="done-date-badge">完成: ${escHtml(d.doneDate)}</span>` : ''}
           </div>
-          <div class="quick-phrases">${phrasesHtml}</div>
+          <div class="quick-phrases-wrap"><div class="quick-phrases">${phrasesHtml}</div></div>
         </div>
       </article>`;
     }).join('');
@@ -1276,7 +1426,11 @@
     const d = state.defects.find(x => x.id === id);
     if (!d) return;
 
+    const prevStatus = d.status;
+    const wasPickerOpen = state.openLongLeadCardId === d.id || (prevStatus === '待訂料/吊船' && !d.longLead && !hasProcurementInfo(d));
+
     state.lastUndo = {
+      type: 'single',
       id: d.id,
       prev: { status: d.status, longLead: d.longLead || '', doneDate: d.doneDate, updatedAt: d.updatedAt }
     };
@@ -1306,9 +1460,23 @@
     renderHeader();
     renderFilterChips();
 
-    if (newStatus === '待訂料/吊船' || !matchesStatusFilter(d, state.selectedStatus)) {
+    const needsCardRerender =
+      newStatus === '待訂料/吊船' ||
+      prevStatus === '待訂料/吊船' ||
+      wasPickerOpen ||
+      state.sortMode === 'PRIORITY' ||
+      state.sortMode === 'LONG_LEAD' ||
+      !matchesStatusFilter(d, state.selectedStatus);
+
+    if (needsCardRerender) {
       renderCards();
-      showToast(`#${d.id} ${d.item} → ${newStatus}${d.longLead ? '（' + d.longLead + '）' : ''}`, true);
+      if (newStatus === '待訂料/吊船') {
+        showToast(`#${d.id} ${d.item} → ${newStatus}${d.longLead ? '（' + d.longLead + '）' : ''}`, true);
+      } else if (prevStatus === '待訂料/吊船' && (d.longLead || hasProcurementInfo(d))) {
+        showToast(`#${d.id} 已改為「${newStatus}」（長週期分類仍保留，可於卡片內清除）`, true);
+      } else {
+        showToast(`#${d.id} 已標記「${newStatus}」`, true);
+      }
     } else {
       const card = document.querySelector(`.defect-card[data-card-id="${id}"]`);
       if (card) {
@@ -1319,7 +1487,9 @@
           pill.textContent = newStatus;
         }
         card.querySelectorAll('.act-btn[data-st]').forEach(b => {
-          b.classList.toggle('selected', b.getAttribute('data-st') === newStatus);
+          const isSel = b.getAttribute('data-st') === newStatus;
+          b.classList.toggle('selected', isSel);
+          b.setAttribute('aria-pressed', String(isSel));
         });
         const row = card.querySelector('.note-input-row');
         const oldBadge = row.querySelector('.done-date-badge');
@@ -1450,6 +1620,7 @@
       canvas.height = pe.height;
       redrawAnnotCanvas();
       document.getElementById('photoEditorModal').classList.remove('hidden');
+      syncBodyScrollLock();
     };
     img.src = pe.rawDataUrl;
   }
@@ -1569,7 +1740,8 @@
     // Keep status untouched if already set, or let user tap 物管未收貨 explicitly; we show helpful toast!
     d.updatedAt = nowTimestamp();
     document.getElementById('photoEditorModal').classList.add('hidden');
-    persistData(`已儲存相片至 #${d.id}（共 ${d.photoIds.length} 張）`);
+    syncBodyScrollLock();
+    persistData(`已儲存相片至 #${d.id}（共 ${getValidPhotoCount(d)} 張）`);
     renderAll();
   }
 
@@ -1600,7 +1772,7 @@
       } else if (statusScope === 'GONDOLA_ONLY') {
         if (!isGondolaAffected(d) || d.status === '已執修' || d.status === '可接受') return false;
       } else if (statusScope === 'HAS_PHOTO_OPEN') {
-        const hasP = Array.isArray(d.photoIds) && d.photoIds.some(id => state.photoCache.has(id));
+        const hasP = getValidPhotoCount(d) > 0;
         if (!hasP || d.status === '已執修' || d.status === '可接受') return false;
       } else if (statusScope === 'ALL_OPEN') {
         if (d.status === '已執修' || d.status === '可接受') return false;
@@ -1619,7 +1791,7 @@
 
     for (const d of items) {
       if (d.unit) units.add(d.unit);
-      const pc = (d.photoIds || []).filter(pid => state.photoCache.has(pid)).length;
+      const pc = getValidPhotoCount(d);
       photoCount += pc;
       const tr = d.trade || '其他/待定';
       byTrade.set(tr, (byTrade.get(tr) || 0) + 1);
@@ -1657,7 +1829,7 @@
     const hasUnpassed = state.defects.some(d => d.status === '未通過驗收');
     const hasLongLead = state.defects.some(d => isLongLeadItem(d) && d.status !== '已執修' && d.status !== '可接受');
     const hasRework = state.defects.some(d => d.status === '需重執');
-    const hasPhotos = state.defects.some(d => d.photoIds && d.photoIds.length > 0 && d.status !== '已執修');
+    const hasPhotos = state.defects.some(d => getValidPhotoCount(d) > 0 && d.status !== '已執修');
     const stSel = document.getElementById('memoStatusScope');
     if (state.selectedStatus === 'LONG_LEAD') stSel.value = 'LONG_LEAD_ONLY';
     else if (state.selectedStatus === 'GONDOLA') stSel.value = 'GONDOLA_ONLY';
@@ -1670,7 +1842,7 @@
 
     // Populate trade selector
     const trSel = document.getElementById('memoTradeScope');
-    trSel.innerHTML = `<option value="ALL">全部涉及判頭／工種（可分拆獨立 Word 或合併一份）</option>` +
+    trSel.innerHTML = `<option value="ALL">全部判頭／工種（可分拆或合併）</option>` +
       TRADES.map(tr => `<option value="${escAttr(tr)}">${escHtml(tr)}</option>`).join('');
     if (state.selectedTrade !== 'ALL') trSel.value = state.selectedTrade;
 
@@ -1678,6 +1850,9 @@
     document.getElementById('memoRefInput').value = `${state.settings.memoRefPrefix || 'PH-SM'}-${stamp}`;
     document.getElementById('memoDueInput').value = todayStr(7);
     document.getElementById('memoFromInput').value = state.settings.memoFrom || state.settings.inspectorName || '啟德澐璟項目執修組';
+
+    const subconDetails = document.getElementById('subconMapDetails');
+    if (subconDetails) subconDetails.open = false;
 
     // Subcontractor company mapping inputs
     const grid = document.getElementById('subconMapGrid');
@@ -1687,7 +1862,7 @@
     ).join('');
 
     updateMemoPreviewStats();
-    document.getElementById('memoModal').classList.remove('hidden');
+    openModal('memoModal');
   }
 
   function syncMemoSettingsFromInputs() {
@@ -1775,165 +1950,181 @@
   }
 
   function exportSingleMemoDocx() {
-    syncMemoSettingsFromInputs();
-    const items = getMemoCandidateItems();
-    if (!items.length) {
-      alert('目前篩選條件下沒有符合的項目，請調整篩選條件。');
-      return;
-    }
+    try {
+      syncMemoSettingsFromInputs();
+      const items = getMemoCandidateItems();
+      if (!items.length) {
+        alert('目前篩選條件下沒有符合的項目，請調整篩選條件。');
+        return;
+      }
 
-    const statusScope = document.getElementById('memoStatusScope').value;
-    const tradeScope = document.getElementById('memoTradeScope').value;
-    const toName = tradeScope === 'ALL'
-      ? Array.from(new Set(items.map(d => formatSubconRecipient(d.trade || '其他/待定')))).join('、')
-      : formatSubconRecipient(tradeScope);
+      const statusScope = document.getElementById('memoStatusScope').value;
+      const tradeScope = document.getElementById('memoTradeScope').value;
+      const toName = tradeScope === 'ALL'
+        ? Array.from(new Set(items.map(d => formatSubconRecipient(d.trade || '其他/待定')))).join('、')
+        : formatSubconRecipient(tradeScope);
 
-    const memoRef = document.getElementById('memoRefInput').value.trim() || `PH-SM-${todayStr().replace(/-/g, '')}`;
-    const dueDate = document.getElementById('memoDueInput').value;
-    const fromName = document.getElementById('memoFromInput').value.trim();
-    const { projectTitle, introNote } = buildMemoTitleAndIntro(statusScope, items);
+      const memoRef = document.getElementById('memoRefInput').value.trim() || `PH-SM-${todayStr().replace(/-/g, '')}`;
+      const dueDate = document.getElementById('memoDueInput').value;
+      const fromName = document.getElementById('memoFromInput').value.trim();
+      const { projectTitle, introNote } = buildMemoTitleAndIntro(statusScope, items);
 
-    const blob = window.DocxEngine.createDocxBlob({
-      projectTitle,
-      introNote,
-      memoRef,
-      toName,
-      fromName,
-      issueDate: todayStr(),
-      dueDate,
-      items,
-      photosByDefectId: buildPhotosMapForItems(items)
-    });
-
-    const safeTrade = (tradeScope === 'ALL' ? '綜合判頭' : tradeScope).replace(/[\\/:*?"<>|]/g, '-');
-    const unitTag = document.getElementById('memoUnitScope').value === 'CURRENT' && state.selectedUnit !== 'ALL'
-      ? `_${state.selectedUnit}`
-      : '_多戶';
-    const scopeTag = statusScope === 'LONG_LEAD_ONLY' ? '_長週期及吊船專項' : (statusScope === 'GONDOLA_ONLY' ? '_外牆吊船專項' : '');
-    const fname = `SiteMemo_${safeTrade}${unitTag}${scopeTag}_${todayStr().replace(/-/g, '')}.docx`;
-    downloadBlob(blob, fname);
-    showToast(`已生成 Word：${fname}`);
-  }
-
-  function exportSplitTradesZip() {
-    syncMemoSettingsFromInputs();
-    const items = getMemoCandidateItems();
-    if (!items.length) {
-      alert('目前篩選條件下沒有符合的項目。');
-      return;
-    }
-
-    const statusScope = document.getElementById('memoStatusScope').value;
-    const byTrade = new Map();
-    for (const d of items) {
-      const tr = d.trade || '其他/待定';
-      if (!byTrade.has(tr)) byTrade.set(tr, []);
-      byTrade.get(tr).push(d);
-    }
-
-    const baseRef = document.getElementById('memoRefInput').value.trim() || `PH-SM-${todayStr().replace(/-/g, '')}`;
-    const dueDate = document.getElementById('memoDueInput').value;
-    const fromName = document.getElementById('memoFromInput').value.trim();
-    const photosMap = buildPhotosMapForItems(items);
-
-    const zipEntries = [];
-    let idx = 1;
-    for (const [trade, tradeItems] of byTrade.entries()) {
-      const subRef = `${baseRef}-${String(idx).padStart(2, '0')}`;
-      const { projectTitle, introNote } = buildMemoTitleAndIntro(statusScope, tradeItems);
-      const docxBytes = window.DocxEngine.buildSiteMemoDocxBytes({
+      const blob = window.DocxEngine.createDocxBlob({
         projectTitle,
         introNote,
-        memoRef: subRef,
-        toName: formatSubconRecipient(trade),
+        memoRef,
+        toName,
         fromName,
         issueDate: todayStr(),
         dueDate,
-        items: tradeItems,
-        photosByDefectId: photosMap
+        items,
+        photosByDefectId: buildPhotosMapForItems(items)
       });
-      const safeTrade = trade.replace(/[\\/:*?"<>|]/g, '-');
-      zipEntries.push({
-        name: `SiteMemo_${String(idx).padStart(2, '0')}_${safeTrade}_${tradeItems.length}項.docx`,
-        data: docxBytes
-      });
-      idx++;
-    }
 
-    const zipBlob = window.DocxEngine.createMultiFileZipBlob(zipEntries);
-    const zipName = `澐璟_各判頭分拆SiteMemo_${todayStr().replace(/-/g, '')}.zip`;
-    downloadBlob(zipBlob, zipName);
-    showToast(`已打包 ${zipEntries.length} 份判頭 Word 檔 (.zip)`);
+      const safeTrade = (tradeScope === 'ALL' ? '綜合判頭' : tradeScope).replace(/[\\/:*?"<>|]/g, '-');
+      const unitTag = document.getElementById('memoUnitScope').value === 'CURRENT' && state.selectedUnit !== 'ALL'
+        ? `_${state.selectedUnit}`
+        : '_多戶';
+      const scopeTag = statusScope === 'LONG_LEAD_ONLY' ? '_長週期及吊船專項' : (statusScope === 'GONDOLA_ONLY' ? '_外牆吊船專項' : '');
+      const fname = `SiteMemo_${safeTrade}${unitTag}${scopeTag}_${todayStr().replace(/-/g, '')}.docx`;
+      downloadBlob(blob, fname);
+      showToast(`已生成 Word：${fname}`);
+    } catch (err) {
+      alert('生成 Word Site Memo 失敗：' + (err.message || err));
+    }
+  }
+
+  function exportSplitTradesZip() {
+    try {
+      syncMemoSettingsFromInputs();
+      const items = getMemoCandidateItems();
+      if (!items.length) {
+        alert('目前篩選條件下沒有符合的項目。');
+        return;
+      }
+
+      const statusScope = document.getElementById('memoStatusScope').value;
+      const byTrade = new Map();
+      for (const d of items) {
+        const tr = d.trade || '其他/待定';
+        if (!byTrade.has(tr)) byTrade.set(tr, []);
+        byTrade.get(tr).push(d);
+      }
+
+      const baseRef = document.getElementById('memoRefInput').value.trim() || `PH-SM-${todayStr().replace(/-/g, '')}`;
+      const dueDate = document.getElementById('memoDueInput').value;
+      const fromName = document.getElementById('memoFromInput').value.trim();
+      const photosMap = buildPhotosMapForItems(items);
+
+      const zipEntries = [];
+      let idx = 1;
+      for (const [trade, tradeItems] of byTrade.entries()) {
+        const subRef = `${baseRef}-${String(idx).padStart(2, '0')}`;
+        const { projectTitle, introNote } = buildMemoTitleAndIntro(statusScope, tradeItems);
+        const docxBytes = window.DocxEngine.buildSiteMemoDocxBytes({
+          projectTitle,
+          introNote,
+          memoRef: subRef,
+          toName: formatSubconRecipient(trade),
+          fromName,
+          issueDate: todayStr(),
+          dueDate,
+          items: tradeItems,
+          photosByDefectId: photosMap
+        });
+        const safeTrade = trade.replace(/[\\/:*?"<>|]/g, '-');
+        zipEntries.push({
+          name: `SiteMemo_${String(idx).padStart(2, '0')}_${safeTrade}_${tradeItems.length}項.docx`,
+          data: docxBytes
+        });
+        idx++;
+      }
+
+      const zipBlob = window.DocxEngine.createMultiFileZipBlob(zipEntries);
+      const zipName = `澐璟_各判頭分拆SiteMemo_${todayStr().replace(/-/g, '')}.zip`;
+      downloadBlob(zipBlob, zipName);
+      showToast(`已打包 ${zipEntries.length} 份判頭 Word 檔 (.zip)`);
+    } catch (err) {
+      alert('打包分拆 Site Memo 失敗：' + (err.message || err));
+    }
   }
 
   // ================= FULL PROJECT + PHOTOS BACKUP (.ZIP) =================
 
   function exportFullProjectZip() {
-    showToast('正在打包清單及所有高清相片...');
-    const entries = [];
-    const photoMetaList = [];
+    try {
+      showToast('正在打包清單及所有高清相片...');
+      const entries = [];
+      const photoMetaList = [];
 
-    for (const p of state.photoCache.values()) {
-      const { bytes, ext } = window.DocxEngine.dataUrlToBytes(p.dataUrl);
-      const binPath = `internal_photos/${p.id}.${ext}`;
-      entries.push({ name: binPath, data: bytes });
+      for (const p of state.photoCache.values()) {
+        const { bytes, ext } = window.DocxEngine.dataUrlToBytes(p.dataUrl);
+        if (!bytes.length) continue;
+        const binPath = `internal_photos/${p.id}.${ext}`;
+        entries.push({ name: binPath, data: bytes });
 
-      let rawPath = null;
-      if (p.rawDataUrl) {
-        const rawDecoded = window.DocxEngine.dataUrlToBytes(p.rawDataUrl);
-        rawPath = `internal_photos/${p.id}_raw.${rawDecoded.ext}`;
-        entries.push({ name: rawPath, data: rawDecoded.bytes });
+        let rawPath = null;
+        if (p.rawDataUrl) {
+          const rawDecoded = window.DocxEngine.dataUrlToBytes(p.rawDataUrl);
+          if (rawDecoded.bytes.length) {
+            rawPath = `internal_photos/${p.id}_raw.${rawDecoded.ext}`;
+            entries.push({ name: rawPath, data: rawDecoded.bytes });
+          }
+        }
+
+        photoMetaList.push({
+          id: p.id,
+          defectId: p.defectId,
+          binPath,
+          rawPath,
+          strokes: p.strokes || [],
+          caption: p.caption || '',
+          width: p.width,
+          height: p.height,
+          createdAt: p.createdAt
+        });
       }
 
-      photoMetaList.push({
-        id: p.id,
-        defectId: p.defectId,
-        binPath,
-        rawPath,
-        strokes: p.strokes || [],
-        caption: p.caption || '',
-        width: p.width,
-        height: p.height,
-        createdAt: p.createdAt
+      // Also output human-readable named JPEGs folder for direct viewing on Windows
+      for (const d of state.defects) {
+        if (!Array.isArray(d.photoIds) || !d.photoIds.length) continue;
+        d.photoIds.forEach((pid, idx) => {
+          const p = state.photoCache.get(pid);
+          if (!p) return;
+          const { bytes, ext } = window.DocxEngine.dataUrlToBytes(p.dataUrl);
+          if (!bytes.length) return;
+          const safeRoom = (d.room || '位置').replace(/[\\/:*?"<>|\s]/g, '-');
+          const safeItem = (d.item || '物件').replace(/[\\/:*?"<>|\s]/g, '-');
+          const readableName = `現場相片/${d.unit}_${safeRoom}_${safeItem}_#${d.id}_${idx + 1}.${ext}`;
+          entries.push({ name: readableName, data: bytes });
+        });
+      }
+
+      const manifest = {
+        exportedAt: nowTimestamp(),
+        version: 7,
+        settings: {
+          inspectorName: state.settings.inspectorName,
+          memoFrom: state.settings.memoFrom,
+          memoRefPrefix: state.settings.memoRefPrefix,
+          subconNames: state.settings.subconNames
+        },
+        defects: state.defects,
+        photos: photoMetaList
+      };
+
+      entries.push({
+        name: 'project-backup.json',
+        data: JSON.stringify(manifest, null, 2)
       });
+
+      const blob = window.DocxEngine.createMultiFileZipBlob(entries);
+      const fname = `澐璟_連相片完整備份_${todayStr().replace(/-/g, '')}.zip`;
+      downloadBlob(blob, fname);
+      showToast(`已匯出完整包（含 ${photoMetaList.length} 張相片）`);
+    } catch (err) {
+      alert('匯出完整備份包失敗：' + (err.message || err));
     }
-
-    // Also output human-readable named JPEGs folder for direct viewing on Windows
-    for (const d of state.defects) {
-      if (!Array.isArray(d.photoIds) || !d.photoIds.length) continue;
-      d.photoIds.forEach((pid, idx) => {
-        const p = state.photoCache.get(pid);
-        if (!p) return;
-        const { bytes, ext } = window.DocxEngine.dataUrlToBytes(p.dataUrl);
-        const safeRoom = (d.room || '位置').replace(/[\\/:*?"<>|\s]/g, '-');
-        const safeItem = (d.item || '物件').replace(/[\\/:*?"<>|\s]/g, '-');
-        const readableName = `現場相片/${d.unit}_${safeRoom}_${safeItem}_#${d.id}_${idx + 1}.${ext}`;
-        entries.push({ name: readableName, data: bytes });
-      });
-    }
-
-    const manifest = {
-      exportedAt: nowTimestamp(),
-      version: 7,
-      settings: {
-        inspectorName: state.settings.inspectorName,
-        memoFrom: state.settings.memoFrom,
-        memoRefPrefix: state.settings.memoRefPrefix,
-        subconNames: state.settings.subconNames
-      },
-      defects: state.defects,
-      photos: photoMetaList
-    };
-
-    entries.push({
-      name: 'project-backup.json',
-      data: JSON.stringify(manifest, null, 2)
-    });
-
-    const blob = window.DocxEngine.createMultiFileZipBlob(entries);
-    const fname = `澐璟_連相片完整備份_${todayStr().replace(/-/g, '')}.zip`;
-    downloadBlob(blob, fname);
-    showToast(`已匯出完整包（含 ${photoMetaList.length} 張相片）`);
   }
 
   async function handleFileImport(file) {
@@ -1995,7 +2186,7 @@
         saveSettings();
         persistData(`成功還原並同步至 ${state.defects.length} 項資料及 ${state.photoCache.size} 張相片`);
         renderAll();
-        document.getElementById('menuModal').classList.add('hidden');
+        closeModal('menuModal');
         return;
       }
 
@@ -2027,7 +2218,7 @@
       saveSettings();
       persistData(`成功匯入並同步共 ${state.defects.length} 項資料`);
       renderAll();
-      document.getElementById('menuModal').classList.add('hidden');
+      closeModal('menuModal');
     } catch (err) {
       alert('匯入失敗：' + (err.message || err));
     }
@@ -2046,7 +2237,7 @@
       if (d.status === '已執修' || d.status === '可接受') s.done++;
       else if (d.status === '待訂料/吊船') s.ll++;
       else if (d.status === '未通過驗收' || d.status === '需重執') s.bad++;
-      if (Array.isArray(d.photoIds)) s.photos += d.photoIds.length;
+      s.photos += getValidPhotoCount(d);
     }
 
     const t1 = units.filter(u => u.startsWith('T1-'));
@@ -2098,7 +2289,7 @@
       ${renderGroup('Tower 3A (第 3A 座)', t3a)}
       ${renderGroup('其他單位', others)}
     `;
-    document.getElementById('unitModal').classList.remove('hidden');
+    openModal('unitModal');
   }
 
   function openDefectFormModal(editId) {
@@ -2162,7 +2353,7 @@
     document.getElementById('btnSaveAndPhoto').style.display = isEdit ? 'none' : 'inline-block';
     document.getElementById('btnDeleteDefect').style.display = (isEdit && existing.isAdded) ? 'inline-block' : 'none';
 
-    document.getElementById('defectModal').classList.remove('hidden');
+    openModal('defectModal');
   }
 
   function renderRoomQuickChips(unitName) {
@@ -2197,6 +2388,10 @@
     el.innerHTML = allCats.map(cat =>
       `<button type="button" class="pick-chip ${state.addSelectedLongLead.has(cat) ? 'selected' : ''}" data-pick-flonglead="${escAttr(cat)}">${isBmuCategory(cat) ? '🏗 ' : '⏳ '}${escHtml(cat)}</button>`
     ).join('');
+    const clearBtn = document.getElementById('btnClearModalLongLead');
+    if (clearBtn) {
+      clearBtn.style.display = state.addSelectedLongLead.size > 0 ? 'inline-flex' : 'none';
+    }
   }
 
   function saveDefectForm(openCameraImmediately) {
@@ -2265,7 +2460,7 @@
         target.updatedAt = nowTimestamp();
         persistData(`已更新 #${target.id}`);
       }
-      document.getElementById('defectModal').classList.add('hidden');
+      closeModal('defectModal');
       renderAll();
       return;
     }
@@ -2302,7 +2497,7 @@
     if (state.selectedRoom !== 'ALL' && state.selectedRoom !== room) {
       state.selectedRoom = room;
     }
-    document.getElementById('defectModal').classList.add('hidden');
+    closeModal('defectModal');
     persistData(`已新增 #${newId} (${unit} ${room} · ${item})`);
     renderAll();
 
@@ -2313,22 +2508,26 @@
   }
 
   function triggerXlsxDownload(onlyCurrentUnit) {
-    const units = getSortedUnits();
-    const rowsToExport = onlyCurrentUnit && state.selectedUnit !== 'ALL'
-      ? state.defects.filter(d => d.unit === state.selectedUnit)
-      : [...state.defects].sort((a, b) => (a.id - b.id));
+    try {
+      const units = getSortedUnits();
+      const rowsToExport = onlyCurrentUnit && state.selectedUnit !== 'ALL'
+        ? state.defects.filter(d => d.unit === state.selectedUnit)
+        : [...state.defects].sort((a, b) => (a.id - b.id));
 
-    const unitList = onlyCurrentUnit && state.selectedUnit !== 'ALL'
-      ? [state.selectedUnit]
-      : units;
+      const unitList = onlyCurrentUnit && state.selectedUnit !== 'ALL'
+        ? [state.selectedUnit]
+        : units;
 
-    const blob = window.XlsxEngine.exportDefectsToXlsx(rowsToExport, unitList);
-    const d = new Date();
-    const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
-    const scope = (onlyCurrentUnit && state.selectedUnit !== 'ALL') ? `_${state.selectedUnit}` : `_全${units.length}戶`;
-    const filename = `澐璟_交接驗收Defect清單${scope}_${stamp}.xlsx`;
-    downloadBlob(blob, filename);
-    showToast(`已匯出 ${filename}`);
+      const blob = window.XlsxEngine.exportDefectsToXlsx(rowsToExport, unitList);
+      const d = new Date();
+      const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
+      const scope = (onlyCurrentUnit && state.selectedUnit !== 'ALL') ? `_${state.selectedUnit}` : `_全${units.length}戶`;
+      const filename = `澐璟_交接驗收Defect清單${scope}_${stamp}.xlsx`;
+      downloadBlob(blob, filename);
+      showToast(`已匯出 ${filename}`);
+    } catch (err) {
+      alert('匯出 Excel 失敗：' + (err.message || err));
+    }
   }
 
   function openSummaryModal() {
@@ -2344,7 +2543,7 @@
       else if (d.status === '未通過驗收') s.unpassed++;
       else if (d.status === '需重執') s.rework++;
       else s.open++;
-      if (Array.isArray(d.photoIds)) s.photos += d.photoIds.length;
+      s.photos += getValidPhotoCount(d);
     }
 
     let gTotal = 0, gUn = 0, gLl = 0, gRw = 0, gDone = 0, gPh = 0;
@@ -2353,7 +2552,7 @@
       gTotal += s.total; gUn += s.unpassed; gLl += s.longLead; gRw += s.rework; gDone += s.done; gPh += s.photos;
       const pct = s.total ? Math.round((s.done / s.total) * 100) : 0;
       rowsHtml += `<tr data-jump-unit="${escAttr(u)}" style="cursor:pointer;">
-        <td><span style="color:#1e40af;text-decoration:underline;">${escHtml(u)}</span></td>
+        <td class="col-unit"><span style="color:#1e40af;text-decoration:underline;">${escHtml(u)}</span></td>
         <td>${s.total}</td>
         <td style="color:${s.unpassed ? '#be123c' : 'inherit'};font-weight:${s.unpassed ? '700' : '400'};">${s.unpassed}</td>
         <td style="color:${s.longLead ? '#4338ca' : 'inherit'};font-weight:${s.longLead ? '700' : '400'};">${s.longLead}</td>
@@ -2367,17 +2566,17 @@
 
     document.getElementById('summaryModalBody').innerHTML = `
       <div style="margin-bottom:10px;font-size:12.5px;color:#475569;">點選任何單位名稱可直接跳至該單位：</div>
-      <div style="overflow-x:auto;">
+      <div class="summary-table-wrap">
         <table class="summary-table">
           <thead>
             <tr>
-              <th>單位</th><th>總數</th><th>未通過</th><th>訂料/吊船</th><th>需重執</th><th>📷相片</th><th>已驗收</th><th>進度</th>
+              <th>單位</th><th>總數</th><th>未過</th><th>訂料/吊船</th><th>重執</th><th>📷相</th><th>已驗</th><th>進度</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
           <tfoot>
             <tr style="background:#f8fafc;font-weight:700;">
-              <td>總計 (${map.size}戶)</td>
+              <td class="col-unit">總計(${map.size}戶)</td>
               <td>${gTotal}</td>
               <td style="color:#be123c;">${gUn}</td>
               <td style="color:#4338ca;">${gLl}</td>
@@ -2390,7 +2589,7 @@
         </table>
       </div>
     `;
-    document.getElementById('summaryModal').classList.remove('hidden');
+    openModal('summaryModal');
   }
 
   function batchMarkCurrentFilterDone() {
@@ -2399,13 +2598,22 @@
       showToast('目前篩選範圍沒有未完成項目');
       return;
     }
-    const scopeText = state.selectedUnit === 'ALL'
-      ? '全部單位'
-      : `${state.selectedUnit}${state.selectedRoom !== 'ALL' ? ' · ' + state.selectedRoom : ''}`;
+    const scopeParts = [state.selectedUnit === 'ALL' ? '全部單位' : state.selectedUnit];
+    if (state.selectedRoom !== 'ALL') scopeParts.push(state.selectedRoom);
+    if (state.selectedTrade !== 'ALL') scopeParts.push(state.selectedTrade);
+    if (state.searchQuery.trim()) scopeParts.push(`搜尋「${state.searchQuery.trim()}」`);
+    const scopeText = scopeParts.join(' · ');
 
-    if (!confirm(`確定要將目前顯示範圍（${scopeText}）共 ${filtered.length} 項全部標記為「✓ 已執修」嗎？`)) {
+    if (!confirm(`確定要將目前篩選範圍（${scopeText}）共 ${filtered.length} 項全部標記為「✓ 已執修」嗎？\n（操作後可點頂部提示列的「復原」鍵一鍵撤銷）`)) {
       return;
     }
+    state.lastUndo = {
+      type: 'batch',
+      items: filtered.map(d => ({
+        id: d.id,
+        prev: { status: d.status, doneDate: d.doneDate, updatedAt: d.updatedAt }
+      }))
+    };
     const td = todayStr();
     const ts = nowTimestamp();
     for (const d of filtered) {
@@ -2413,26 +2621,35 @@
       d.doneDate = td;
       d.updatedAt = ts;
     }
-    persistData(`已批量標記驗收完成 ${filtered.length} 項`);
+    persistData();
     renderAll();
+    showToast(`已批量標記驗收完成 ${filtered.length} 項`, true);
+  }
+
+  function isAppLocked() {
+    if (!state.settings.pinEnabled) return false;
+    return localStorage.getItem(UNLOCK_KEY) !== state.settings.pinHash;
   }
 
   function checkLockScreen() {
     const overlay = document.getElementById('lockOverlay');
-    if (!state.settings.pinEnabled) {
+    if (!isAppLocked()) {
       overlay.classList.add('hidden');
-      return;
+      syncBodyScrollLock();
+      return false;
     }
-    const unlockedToken = localStorage.getItem(UNLOCK_KEY);
-    if (unlockedToken === state.settings.pinHash) {
-      overlay.classList.add('hidden');
-    } else {
-      overlay.classList.remove('hidden');
-      setTimeout(() => {
-        const inp = document.getElementById('pinInput');
-        if (inp) inp.focus();
-      }, 80);
-    }
+    // Avoid rendering sensitive defect list behind the lock screen
+    const cardsList = document.getElementById('cardsList');
+    if (cardsList) cardsList.innerHTML = '';
+    const loadMoreWrap = document.getElementById('loadMoreWrap');
+    if (loadMoreWrap) loadMoreWrap.innerHTML = '';
+    overlay.classList.remove('hidden');
+    syncBodyScrollLock();
+    setTimeout(() => {
+      const inp = document.getElementById('pinInput');
+      if (inp) inp.focus();
+    }, 80);
+    return true;
   }
 
   function bindEvents() {
@@ -2445,6 +2662,8 @@
         document.getElementById('pinInput').value = '';
         document.getElementById('lockErr').textContent = '';
         document.getElementById('lockOverlay').classList.add('hidden');
+        syncBodyScrollLock();
+        renderAll();
       } else {
         document.getElementById('lockErr').textContent = '密碼不正確，請重試';
         document.getElementById('pinInput').select();
@@ -2461,21 +2680,21 @@
       document.getElementById('togglePinCheck').checked = Boolean(state.settings.pinEnabled);
       document.getElementById('shareUrlBox').value = window.location.href;
       updateStandaloneAppUi();
-      document.getElementById('menuModal').classList.remove('hidden');
+      openModal('menuModal');
     });
 
     // Standalone PWA / iOS Home Screen App Install & Update bindings
     const btnInstallApp = document.getElementById('btnInstallApp');
     if (btnInstallApp) {
       btnInstallApp.addEventListener('click', () => {
-        document.getElementById('installAppModal').classList.remove('hidden');
+        openModal('installAppModal');
       });
     }
     const btnMenuOpenInstall = document.getElementById('btnMenuOpenInstall');
     if (btnMenuOpenInstall) {
       btnMenuOpenInstall.addEventListener('click', () => {
-        document.getElementById('menuModal').classList.add('hidden');
-        document.getElementById('installAppModal').classList.remove('hidden');
+        closeModal('menuModal');
+        openModal('installAppModal');
       });
     }
     const btnBackupBeforeInstall = document.getElementById('btnBackupBeforeInstall');
@@ -2495,7 +2714,7 @@
         try {
           const choice = await state.deferredInstallPrompt.userChoice;
           if (choice && choice.outcome === 'accepted') {
-            document.getElementById('installAppModal').classList.add('hidden');
+            closeModal('installAppModal');
             showToast('已開始安裝「澐璟執修」App');
           }
         } catch (_) {}
@@ -2551,10 +2770,43 @@
     if (btnToggleFilterWrap) {
       btnToggleFilterWrap.addEventListener('click', () => {
         state.filterExpanded = !state.filterExpanded;
+        const shell = document.getElementById('filterShell');
+        if (shell) shell.classList.toggle('is-expanded', state.filterExpanded);
         const fi = document.getElementById('filterInner');
         if (fi) fi.classList.toggle('expanded-wrap', state.filterExpanded);
         btnToggleFilterWrap.textContent = state.filterExpanded ? '⤡ 收起單行' : '⤢ 展開選項';
+        btnToggleFilterWrap.setAttribute('aria-expanded', String(state.filterExpanded));
         updateAllChipNavArrows();
+      });
+    }
+
+    const sortSelect = document.getElementById('sortSelect');
+    if (sortSelect) {
+      sortSelect.addEventListener('change', (e) => {
+        state.sortMode = e.target.value || 'DEFAULT';
+        state.renderLimit = 80;
+        renderCards();
+      });
+    }
+
+    const unitMetaBanner = document.getElementById('unitMetaBanner');
+    if (unitMetaBanner) {
+      unitMetaBanner.addEventListener('click', (e) => {
+        if (!e.target.closest('#btnResetFilters')) return;
+        state.selectedRoom = 'ALL';
+        state.selectedStatus = 'ALL';
+        state.selectedTrade = 'ALL';
+        state.searchQuery = '';
+        state.sortMode = 'DEFAULT';
+        state.renderLimit = 80;
+        const sInp = document.getElementById('searchInput');
+        if (sInp) sInp.value = '';
+        const sClr = document.getElementById('searchClear');
+        if (sClr) sClr.style.display = 'none';
+        const sSel = document.getElementById('sortSelect');
+        if (sSel) sSel.value = 'DEFAULT';
+        renderAll();
+        showToast('已清除全部篩選條件');
       });
     }
 
@@ -2745,7 +2997,12 @@
       } else if (action === 'phrase') {
         const phrase = actEl.getAttribute('data-phrase');
         const d = state.defects.find(x => x.id === id);
-        if (!d) return;
+        if (!d || !phrase) return;
+        const existingParts = String(d.siteNote || '').split(/[；;]/).map(s => s.trim()).filter(Boolean);
+        if (existingParts.includes(phrase)) {
+          showToast('備註已包含此短語');
+          return;
+        }
         d.siteNote = d.siteNote ? `${d.siteNote}；${phrase}` : phrase;
         d.updatedAt = nowTimestamp();
         const inp = cardsList.querySelector(`input[data-note-id="${id}"]`);
@@ -2898,6 +3155,7 @@
     });
     document.getElementById('peCancelBtn').addEventListener('click', () => {
       document.getElementById('photoEditorModal').classList.add('hidden');
+      syncBodyScrollLock();
     });
     document.getElementById('peSaveBtn').addEventListener('click', saveAnnotatedPhoto);
 
@@ -2911,7 +3169,7 @@
       state.selectedUnit = tile.getAttribute('data-pick-unit');
       state.selectedRoom = 'ALL';
       state.renderLimit = 80;
-      document.getElementById('unitModal').classList.add('hidden');
+      closeModal('unitModal');
       renderAll();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
@@ -2920,7 +3178,7 @@
       if (!tr) return;
       state.selectedUnit = tr.getAttribute('data-jump-unit');
       state.selectedRoom = 'ALL';
-      document.getElementById('summaryModal').classList.add('hidden');
+      closeModal('summaryModal');
       renderAll();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
@@ -2996,6 +3254,15 @@
       }
       renderLongLeadQuickChips();
     });
+    const btnClearModalLongLead = document.getElementById('btnClearModalLongLead');
+    if (btnClearModalLongLead) {
+      btnClearModalLongLead.addEventListener('click', () => {
+        state.addSelectedLongLead.clear();
+        document.getElementById('fLongLead').value = '';
+        document.getElementById('fCustomLongLead').value = '';
+        renderLongLeadQuickChips();
+      });
+    }
     const addModalCustomLongLead = () => {
       const inp = document.getElementById('fCustomLongLead');
       if (!inp) return;
@@ -3059,7 +3326,7 @@
       }
       state.defects = state.defects.filter(d => d.id !== state.editingId);
       persistData(`已刪除 #${state.editingId}`);
-      document.getElementById('defectModal').classList.add('hidden');
+      closeModal('defectModal');
       renderAll();
     });
 
@@ -3105,7 +3372,7 @@
       state.settings.pinEnabled = true;
       saveSettings();
       localStorage.removeItem(UNLOCK_KEY);
-      document.getElementById('menuModal').classList.add('hidden');
+      closeModal('menuModal');
       checkLockScreen();
     });
     document.getElementById('btnResetInitial').addEventListener('click', async () => {
@@ -3114,7 +3381,7 @@
       state.defects = (window.INITIAL_DEFECTS || []).map(normalizeRecord);
       persistData('已清空相片並還原至初始 v7 清單（30 戶）');
       renderAll();
-      document.getElementById('menuModal').classList.add('hidden');
+      closeModal('menuModal');
     });
     document.getElementById('btnCopyUrl').addEventListener('click', async () => {
       try {
@@ -3130,13 +3397,26 @@
     document.querySelectorAll('[data-close-modal]').forEach(btn => {
       btn.addEventListener('click', () => {
         const id = btn.getAttribute('data-close-modal');
-        document.getElementById(id).classList.add('hidden');
+        closeModal(id);
       });
     });
     document.querySelectorAll('.modal-backdrop').forEach(bd => {
       bd.addEventListener('click', (e) => {
-        if (e.target === bd) bd.classList.add('hidden');
+        if (e.target === bd) closeModal(bd.id);
       });
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      const peModal = document.getElementById('photoEditorModal');
+      if (peModal && !peModal.classList.contains('hidden')) {
+        peModal.classList.add('hidden');
+        syncBodyScrollLock();
+        return;
+      }
+      const openModals = Array.from(document.querySelectorAll('.modal-backdrop:not(.hidden)'));
+      if (openModals.length) {
+        closeModal(openModals[openModals.length - 1].id);
+      }
     });
   }
 
@@ -3198,20 +3478,28 @@
       if (raw) loaded = JSON.parse(raw);
     } catch (_) {}
 
-    if (!Array.isArray(loaded) || !loaded.length) {
+    // Prefer IndexedDB when localStorage is empty OR when IndexedDB holds a newer save (e.g. after localStorage QuotaExceeded)
+    const idbMeta = await loadStateMetaFromIdb();
+    const lsSavedAt = Number(state.settings.localStorageSavedAt) || 0;
+    const idbIsNewer = Boolean(idbMeta && Number(idbMeta.savedAt) > lsSavedAt);
+
+    if (!Array.isArray(loaded) || !loaded.length || idbIsNewer) {
       const idbData = await loadStateFromIdb();
       if (Array.isArray(idbData) && idbData.length) loaded = idbData;
     }
 
     if (Array.isArray(loaded) && loaded.length) {
-      const needsV9Merge =
+      const alreadyHasV7Units = loaded.some(r => r && !r.isAdded && r.unit === 'T2-36B');
+      const needsSchemaUpgrade =
         (state.settings.schemaVersion || 0) < DATA_SCHEMA_VERSION ||
-        !loaded.some(r => r && !r.isAdded && r.unit === 'T2-36B');
-      if (needsV9Merge) {
+        !alreadyHasV7Units;
+      if (needsSchemaUpgrade) {
         state.defects = await mergeSavedWithV7Master(loaded);
         state.settings.schemaVersion = DATA_SCHEMA_VERSION;
         saveSettings();
-        persistData('已無損同步至 v7 全 30 戶清單（原有驗收紀錄及相片 100% 保留）');
+        persistData(alreadyHasV7Units
+          ? '已無損同步最新判頭工種分類（原有驗收紀錄及相片 100% 保留）'
+          : '已無損同步至 v7 全 30 戶清單（原有驗收紀錄及相片 100% 保留）');
       } else {
         const hadLegacyWording = loaded.some(r => r && r.status === '物管未收貨');
         state.defects = loaded.map(normalizeRecord);
@@ -3240,8 +3528,10 @@
     if (navigator.storage && navigator.storage.persist) {
       navigator.storage.persist().catch(() => {});
     }
-    checkLockScreen();
-    renderAll();
+    const locked = checkLockScreen();
+    if (!locked) {
+      renderAll();
+    }
 
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
       navigator.serviceWorker.register('./sw.js').then((reg) => {
